@@ -1,259 +1,222 @@
 """
-PowerMonitor Pro - Servidor Web
-Roda a aplicaçãocomo servidor web acessível remotamente
-Coleta dados em tempo real via thread de background
+PowerMonitor Pro - Servidor Web (API + dashboard)
+
+Correções em relação à versão anterior:
+- o coletor roda em uma única thread iniciada por `start()`; antes,
+  `get_monitor()` chamava `_monitor_thread()` de dentro do handler HTTP, que
+  entrava num `while` infinito e travava a requisição para sempre;
+- `ThreadingHTTPServer` em vez de `TCPServer` (um cliente lento não bloqueia
+  mais a API);
+- sem globais compartilhados: o monitor vive no servidor;
+- bind padrão em 127.0.0.1 (a versão antiga expunha a lista de processos da
+  máquina para a rede inteira sem autenticação) e CORS desligado por padrão;
+- estado e histórico vêm de uma fonte única (`PowerMonitor`), e não de uma
+  segunda conta de estatísticas que divergia da primeira.
 """
 
+from __future__ import annotations
+
+import argparse
 import http.server
-import socketserver
 import json
 import os
+import socketserver
 import sys
 import threading
 import time
+from urllib.parse import parse_qs, urlparse
 
-# Adicionar caminho do projeto
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
 
+from modules.config_store import apply_to_monitor, load_config
 from modules.power_monitor import PowerMonitor
 
 
-# Global monitor instance — single collector running in background
-_monitor = None
-_monitor_lock = threading.Lock()
-_current_stats = {}
-_current_processes = []
-
-
-def _get_storage_file():
-    """Retorna o caminho do arquivo de armazenamento."""
-    return os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), 'data', 'consumption_history.json'
-    )
-
-
-def _monitor_thread(storage_file, interval=3):
-    """Thread de coleta contínua que roda em background."""
-    global _monitor, _current_stats, _current_processes
-    _monitor = PowerMonitor({
-        'sample_interval': interval,
-        'storage_file': storage_file
-    })
-    _monitor.start()
-
-    while _monitor.running:
-        try:
-            sample = _monitor.collect_sample()
-            # Calcular stats a partir da amostra atual
-            with _monitor_lock:
-                stats = {
-                    'total_samples': len(_monitor.history),
-                    'current_power_watts': round(
-                        sample['cpu_power']['cpu_power_watts'] + sample['gpu_power']['gpu_power'], 2
-                    ),
-                    'current_cpu_percent': sample['cpu_power']['cpu_percent'],
-                    'current_gpu_percent': sample['gpu_power']['gpu_load'],
-                    'current_ram_percent': sample['ram_usage']['ram_percent'],
-                    'cpu_temp': sample['cpu_power']['cpu_temp'],
-                    'max_power_watts': 0,
-                    'avg_power_watts': 0,
-                    'min_power_watts': 0,
-                    'avg_cpu_percent': 0,
-                    'avg_gpu_percent': 0,
-                    'avg_ram_percent': 0,
-                    'total_energy_kwh': 0,
-                    'timestamp': sample['timestamp']
-                }
-                # Calcular stats acumulados
-                if _monitor.history:
-                    powers = [r['total_power_watts'] for r in _monitor.history]
-                    cpus = [r['cpu_percent'] for r in _monitor.history]
-                    gpus = [r['gpu_percent'] for r in _monitor.history]
-                    rams = [r['ram_percent'] for r in _monitor.history]
-                    stats['max_power_watts'] = max(powers)
-                    stats['min_power_watts'] = min(powers)
-                    stats['avg_power_watts'] = round(sum(powers) / len(powers), 2)
-                    stats['avg_cpu_percent'] = round(sum(cpus) / len(cpus), 2)
-                    stats['avg_gpu_percent'] = round(sum(gpus) / len(gpus), 2)
-                    stats['avg_ram_percent'] = round(sum(rams) / len(rams), 2)
-                    stats['total_energy_kwh'] = round(
-                        (sum(powers) * _monitor.config['sample_interval']) / 3600000, 6
-                    )
-                _current_stats = stats
-                _current_processes = _monitor.get_process_list(10)
-            time.sleep(interval)
-        except KeyboardInterrupt:
-            _monitor.stop()
-
-
-def get_monitor():
-    """Retorna o monitor singleton, iniciando se necessário."""
-    global _monitor
-    if _monitor is None:
-        storage_file = _get_storage_file()
-        _monitor_thread(storage_file, interval=3)
-    return _monitor
-
-
 class PowerMonitorHandler(http.server.BaseHTTPRequestHandler):
-    directory = os.path.dirname(os.path.abspath(__file__))
+    server_version = 'PowerMonitor/2.0'
+    protocol_version = 'HTTP/1.1'   # toda resposta envia Content-Length
 
+    # ------------------------------------------------------------------ rotas
     def do_GET(self):
-        if self.path == '/api/stats':
-            return self.handle_stats()
-        elif self.path == '/api/history':
-            return self.handle_history()
-        elif self.path == '/api/processes':
-            return self.handle_processes()
-        elif self.path == '/api/collect':
-            return self.handle_collect()
-        elif self.path == '/':
-            return self.handle_index()
-        else:
-            self.send_response(404)
-            self.send_header('Content-type', 'text/plain')
-            self.send_header('Access-Control-Allow-Origin', '*')
-            self.end_headers()
-            self.wfile.write(b'404 Not Found')
+        parsed = urlparse(self.path)
+        route = parsed.path.rstrip('/') or '/'
 
-    def handle_stats(self):
-        """Retorna estatísticas em tempo real."""
-        # Inicia o monitor se ainda não estiver rodando
-        get_monitor()
-        with _monitor_lock:
-            stats = dict(_current_stats) if _current_stats else {}
-
-        # Return defaults instead of empty
-        if not stats:
-            stats = {
-                'total_samples': 0,
-                'current_power_watts': 0,
-                'current_cpu_percent': 0,
-                'current_gpu_percent': 0,
-                'current_ram_percent': 0,
-                'cpu_temp': None,
-                'max_power_watts': 0,
-                'avg_power_watts': 0,
-                'min_power_watts': 0,
-                'avg_cpu_percent': 0,
-                'avg_gpu_percent': 0,
-                'avg_ram_percent': 0,
-                'total_energy_kwh': 0
-            }
-
-        self._send_json(stats)
-
-    def handle_history(self):
-        """Retorna histórico de amostras."""
-        monitor = get_monitor()
-        with _monitor_lock:
-            history = list(monitor.history) if monitor.history else []
-        self._send_json(history)
-
-    def handle_processes(self):
-        """Retorna lista de processos mais intensivos."""
-        get_monitor()
-        with _monitor_lock:
-            processes = list(_current_processes)
-        self._send_json(processes)
-
-    def handle_collect(self):
-        """Endpoint para forçar coleta imediata."""
-        monitor = get_monitor()
-        try:
-            sample = monitor.run_once()
-            self._send_json({
+        if route == '/':
+            return self._serve_file('index.html', 'text/html; charset=utf-8')
+        if route == '/api/stats':
+            return self._send_json(self.monitor.get_statistics())
+        if route == '/api/history':
+            query = parse_qs(parsed.query)
+            try:
+                limit = int((query.get('limit') or ['0'])[0])
+            except ValueError:
+                limit = 0
+            return self._send_json(self.monitor.get_history(limit or None))
+        if route == '/api/processes':
+            return self._send_json(self.monitor.get_process_list(10))
+        if route == '/api/info':
+            return self._send_json(self.monitor.info())
+        if route == '/api/alerts':
+            alerts = self.monitor.alert_system.get_alerts(50) if self.monitor.alert_system else []
+            return self._send_json(alerts)
+        if route == '/api/collect':
+            sample = self.monitor.collect_sample()
+            return self._send_json({
                 'status': 'collected',
                 'timestamp': sample['timestamp'],
+                'total_power_watts': sample['total_power_watts'],
                 'cpu_power': sample['cpu_power']['cpu_power_watts'],
                 'gpu_power': sample['gpu_power']['gpu_power'],
-                'total': round(sample['cpu_power']['cpu_power_watts'] + sample['gpu_power']['gpu_power'], 2)
+                'accuracy': sample['accuracy'],
             })
-        except Exception as e:
-            self._send_json({'status': 'error', 'message': str(e)})
+        if route == '/favicon.ico':
+            return self._send_body(b'', 'image/x-icon', status=204)
 
-    def _send_json(self, data):
-        self.send_response(200)
-        self.send_header('Content-type', 'application/json')
-        self.send_header('Access-Control-Allow-Origin', '*')
-        self.end_headers()
-        self.wfile.write(json.dumps(data).encode())
+        return self._send_json({'error': 'rota não encontrada', 'path': parsed.path}, status=404)
 
-    def log_message(self, format, *args):
-        pass
-
-    def handle_index(self):
-        try:
-            html_path = os.path.join(self.directory, 'index.html')
-            with open(html_path, 'r', encoding='utf-8') as f:
-                html = f.read()
-            self.send_response(200)
-            self.send_header('Content-type', 'text/html; charset=utf-8')
-            self.send_header('Access-Control-Allow-Origin', '*')
-            self.end_headers()
-            self.wfile.write(html.encode('utf-8'))
-        except FileNotFoundError:
-            self.send_response(404)
-            self.send_header('Content-type', 'text/plain')
-            self.send_header('Access-Control-Allow-Origin', '*')
-            self.end_headers()
-            self.wfile.write(b'index.html not found')
+    def do_POST(self):
+        return self._send_json({'error': 'métodos de escrita não são suportados'}, status=405)
 
     def do_OPTIONS(self):
-        """Handle CORS preflight"""
-        self.send_response(200)
-        self.send_header('Access-Control-Allow-Origin', '*')
-        self.send_header('Access-Control-Allow-Methods', 'GET, OPTIONS')
-        self.send_header('Access-Control-Allow-Headers', 'Content-Type')
+        self.send_response(204)
+        self.send_header('Content-Length', '0')
+        self.send_header('Allow', 'GET, OPTIONS')
+        self._cors_headers()
         self.end_headers()
+
+    # ---------------------------------------------------------------- helpers
+    @property
+    def monitor(self):
+        return self.server.monitor
+
+    def _cors_headers(self):
+        if getattr(self.server, 'allow_cors', False):
+            self.send_header('Access-Control-Allow-Origin', '*')
+            self.send_header('Access-Control-Allow-Methods', 'GET, OPTIONS')
+            self.send_header('Access-Control-Allow-Headers', 'Content-Type')
+
+    def _send_body(self, body, content_type, status=200, cache='no-store'):
+        self.send_response(status)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(body)))
+        if cache:
+            self.send_header('Cache-Control', cache)
+        self._cors_headers()
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def _send_json(self, payload, status=200):
+        body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+        self._send_body(body, 'application/json; charset=utf-8', status=status)
+
+    def _serve_file(self, filename, content_type):
+        path = os.path.join(PROJECT_ROOT, filename)
+        try:
+            with open(path, 'rb') as handle:
+                body = handle.read()
+        except OSError:
+            return self._send_body(f'{filename} não encontrado'.encode(), 'text/plain; charset=utf-8', status=404)
+        return self._send_body(body, content_type)
+
+    def log_message(self, format_string, *args):
+        if getattr(self.server, 'verbose', False):
+            sys.stderr.write('%s - %s\n' % (self.address_string(), format_string % args))
+
+
+class _ThreadingServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
 
 
 class PowerMonitorServer:
-    def __init__(self, host='0.0.0.0', port=9090):
+    def __init__(self, host='127.0.0.1', port=9090, config=None,
+                 allow_cors=False, verbose=False):
         self.host = host
         self.port = port
-        self.server = None
-        self.thread = None
+        self.allow_cors = allow_cors
+        self.verbose = verbose
+        self.monitor_config = dict(config or {})
+        self.monitor = None
+        self.httpd = None
+        self._thread = None
+        self._collector = None
+        self._started = False
+        self._lock = threading.Lock()
 
     def start(self):
-        # Start the background collector thread only if not already started
-        storage_file = _get_storage_file()
-        if _monitor is None:
-            collector_thread = threading.Thread(
-                target=_monitor_thread,
-                args=(storage_file, 3),
-                daemon=True
-            )
-            collector_thread.start()
-            time.sleep(1)  # Wait for monitor to initialize
+        with self._lock:
+            if self._started:
+                return self
 
-        # Start HTTP server
-        socketserver.TCPServer.allow_reuse_address = True
-        self.server = socketserver.TCPServer((self.host, self.port), PowerMonitorHandler)
-        print(f"PowerMonitor Pro is running on http://{self.host}:{self.port}")
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
+            user_config = load_config()
+            merged = dict(user_config)
+            merged.update(self.monitor_config)
+            self.monitor = PowerMonitor({'sample_interval': merged.get('sample_interval', 3)})
+            apply_to_monitor(self.monitor, user_config)
+            apply_to_monitor(self.monitor, self.monitor_config)
+
+            self._collector = threading.Thread(target=self.monitor.run_loop,
+                                               name='power-collector', daemon=True)
+            self._collector.start()
+
+            self.httpd = _ThreadingServer((self.host, self.port), PowerMonitorHandler)
+            self.httpd.monitor = self.monitor
+            self.httpd.allow_cors = self.allow_cors
+            self.httpd.verbose = self.verbose
+
+            self._thread = threading.Thread(target=self.httpd.serve_forever,
+                                            name='power-http', daemon=True)
+            self._thread.start()
+            self._started = True
+
+            display_host = 'localhost' if self.host in ('0.0.0.0', '127.0.0.1', '::') else self.host
+            print(f'PowerMonitor Pro em http://{display_host}:{self.port}')
+            if self.host == '0.0.0.0':
+                print('ATENÇÃO: escutando em todas as interfaces; qualquer máquina da rede '
+                      'pode ler os dados do sistema. Use --host 127.0.0.1 se não precisar disso.')
+            return self
 
     def stop(self):
-        global _monitor
-        if _monitor:
-            _monitor.stop()
-        if self.server:
-            self.server.shutdown()
+        with self._lock:
+            if not self._started:
+                return
+            if self.monitor:
+                self.monitor.request_stop()
+            if self.httpd:
+                self.httpd.shutdown()
+                self.httpd.server_close()
+            if self.monitor:
+                self.monitor.stop()
+            self._started = False
+
+    def serve_forever(self):
+        self.start()
+        try:
+            while True:
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            print('\nEncerrando...')
+        finally:
+            self.stop()
 
 
-if __name__ == "__main__":
-    import argparse
-    parser = argparse.ArgumentParser(description='PowerMonitor Pro Server')
-    parser.add_argument('--port', type=int, default=9090, help='Server port')
-    parser.add_argument('--host', type=str, default='0.0.0.0', help='Server host')
-    args = parser.parse_args()
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='PowerMonitor Pro - servidor web')
+    parser.add_argument('--host', default='127.0.0.1',
+                        help='interface de escuta (padrão: 127.0.0.1; use 0.0.0.0 para acessar de outro PC)')
+    parser.add_argument('--port', type=int, default=9090, help='porta (padrão: 9090)')
+    parser.add_argument('--allow-cors', action='store_true',
+                        help='permite qualquer origem ler a API (necessário só para dashboards externos)')
+    parser.add_argument('--verbose', action='store_true', help='loga cada requisição')
+    args = parser.parse_args(argv)
 
-    server = PowerMonitorServer(args.host, args.port)
-    server.start()
+    PowerMonitorServer(args.host, args.port, allow_cors=args.allow_cors,
+                       verbose=args.verbose).serve_forever()
+    return 0
 
-    try:
-        while True:
-            time.sleep(1)
-    except KeyboardInterrupt:
-        server.stop()
+
+if __name__ == '__main__':
+    sys.exit(main())

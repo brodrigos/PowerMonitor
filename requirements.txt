@@ -1,16 +1,14 @@
 # Dependências do PowerMonitor Pro
+# Python 3.9+
 
-# Monitoramento do sistema
-psutil==5.9.5
+# Leitura de CPU, RAM, disco e sensores
+psutil>=5.9.8
 
-# Interface gráfica (tkinter já vem com Python)
-# tk==19.4.0  # não é necessário, vem com Python
+# Gráfico do dashboard (Tkinter e servidor web) e exportação Excel
+matplotlib>=3.7
+openpyxl>=3.1
 
-# Gráficos e visualização
-matplotlib>=3.7.2
-
-# Exportação Excel
-openpyxl>=3.1.2
-
-# Utilitários
-# csv, json - módulos padrão do Python
+# Opcionais, não exigidos pelo app:
+#   pynvml  -> alternativa ao nvidia-smi para ler potência de GPUs NVIDIA
+#
+# tkinter vem com o Python. No Linux, se faltar: sudo apt install python3-tk

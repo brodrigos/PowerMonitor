@@ -51,6 +51,12 @@
             gap: 12px;
         }
         .header h1::before { content: '⚡'; font-size: 30px; -webkit-text-fill-color: initial; }
+        .model-line {
+            font-size: 11px;
+            color: rgba(255,255,255,0.45);
+            margin-top: 4px;
+            letter-spacing: 0.4px;
+        }
         .status-badge {
             padding: 8px 16px;
             border-radius: 20px;
@@ -216,7 +222,10 @@
 <body>
     <div class="app">
         <div class="header">
-            <h1>PowerMonitor Pro</h1>
+            <div>
+                <h1>PowerMonitor Pro</h1>
+                <div class="model-line" id="modelLine">Detectando fontes de medição…</div>
+            </div>
             <div class="status-badge offline" id="statusBadge">
                 <span class="status-dot"></span>
                 <span id="statusText">Conectando...</span>
@@ -357,11 +366,11 @@
 
         let dataHistory = [];
         let connected = false;
+        const num = (value, digits = 1) => (Number(value) || 0).toFixed(digits);
 
         async function fetchData() {
             try {
-                // Usar o host/porta atual da página para funcionar com SSH tunnel
-                const host = window.location.origin;
+                // Sempre same-origin: funciona com túnel SSH e com o servidor local
                 const [statsRes, historyRes] = await Promise.all([
                     fetch('/api/stats'),
                     fetch('/api/history')
@@ -378,19 +387,27 @@
                     document.getElementById('statusText').textContent = 'Conectado';
                 }
 
-                // Update cards
-                document.getElementById('cardPower').textContent = (stats.current_power_watts || 0).toFixed(1) + ' W';
-                document.getElementById('cardCpu').textContent = (stats.avg_cpu_percent || 0).toFixed(1) + '%';
-                document.getElementById('cardGpu').textContent = (stats.avg_gpu_percent || 0).toFixed(1) + '%';
-                document.getElementById('cardRam').textContent = (stats.avg_ram_percent || 0).toFixed(1) + '%';
-                document.getElementById('cardEnergy').textContent = (stats.total_energy_kwh || 0).toFixed(4) + ' kWh';
-                document.getElementById('cardTemp').textContent = 'N/A';
+                // Cartões mostram o estado ATUAL (antes exibiam médias rotuladas como "Carga")
+                document.getElementById('cardPower').textContent = num(stats.current_power_watts) + ' W';
+                document.getElementById('cardCpu').textContent = num(stats.current_cpu_percent) + '%';
+                document.getElementById('cardGpu').textContent = num(stats.current_gpu_percent) + '%';
+                document.getElementById('cardRam').textContent = num(stats.current_ram_percent) + '%';
+                document.getElementById('cardEnergy').textContent = num(stats.total_energy_kwh, 4) + ' kWh';
+                document.getElementById('cardTemp').textContent =
+                    stats.cpu_temp === null || stats.cpu_temp === undefined ? 'N/A' : num(stats.cpu_temp) + '°C';
 
-                // Update last time
+                const sources = stats.sources || {};
+                document.getElementById('modelLine').textContent =
+                    'CPU: ' + (sources.cpu || '?') + ' · GPU: ' + (sources.gpu || '?') +
+                    ' · precisão ' + (stats.accuracy || 'baixa') +
+                    ' · média ' + num(stats.avg_power_watts) + ' W';
+
                 const lastRec = history[history.length - 1];
                 if (lastRec) {
-                    document.getElementById('cardPowerSub').textContent = 'Última: ' + new Date(lastRec.timestamp).toLocaleTimeString();
+                    document.getElementById('cardPowerSub').textContent =
+                        'AC · ' + new Date(lastRec.timestamp).toLocaleTimeString();
                 }
+                document.getElementById('cardCpuSub').textContent = 'média ' + num(stats.avg_power_watts) + ' W';
 
                 // Update history table (last 10)
                 const tbody = document.getElementById('historyTable');
@@ -400,21 +417,21 @@
                     const tr = document.createElement('tr');
                     tr.innerHTML =
                         '<td>' + new Date(rec.timestamp).toLocaleTimeString() + '</td>' +
-                        '<td class="val-w">' + rec.total_power_watts.toFixed(1) + ' W</td>' +
-                        '<td class="val-green">' + rec.cpu_percent.toFixed(1) + '%</td>' +
-                        '<td class="val-blue">' + rec.gpu_percent.toFixed(1) + '%</td>' +
-                        '<td class="val-purple">' + rec.ram_percent.toFixed(1) + '%</td>' +
-                        '<td class="val-w">N/A</td>';
+                        '<td class="val-w">' + num(rec.total_power_watts) + ' W</td>' +
+                        '<td class="val-green">' + num(rec.cpu_percent) + '%</td>' +
+                        '<td class="val-blue">' + num(rec.gpu_percent) + '%</td>' +
+                        '<td class="val-purple">' + num(rec.ram_percent) + '%</td>' +
+                        '<td class="val-w">' + (rec.cpu_temp == null ? 'N/A' : num(rec.cpu_temp) + '°C') + '</td>';
                     tbody.appendChild(tr);
                 });
 
                 // Update charts
                 dataHistory = history.slice(-60);
                 const labels = dataHistory.map(r => new Date(r.timestamp).toLocaleTimeString());
-                const powers = dataHistory.map(r => r.total_power_watts);
-                const cpus = dataHistory.map(r => r.cpu_percent);
-                const gpus = dataHistory.map(r => r.gpu_percent);
-                const rams = dataHistory.map(r => r.ram_percent);
+                const powers = dataHistory.map(r => Number(r.total_power_watts || 0));
+                const cpus = dataHistory.map(r => Number(r.cpu_percent || 0));
+                const gpus = dataHistory.map(r => Number(r.gpu_percent || 0));
+                const rams = dataHistory.map(r => Number(r.ram_percent || 0));
 
                 powerChart.data.labels = labels;
                 powerChart.data.datasets[0].data = powers;
@@ -428,10 +445,9 @@
 
             } catch (e) {
                 console.error('Erro:', e);
-                if (!connected) {
-                    document.getElementById('statusBadge').className = 'status-badge offline';
-                    document.getElementById('statusText').textContent = 'Servor indisponível';
-                }
+                connected = false;
+                document.getElementById('statusBadge').className = 'status-badge offline';
+                document.getElementById('statusText').textContent = 'Servidor indisponível';
             }
         }
 

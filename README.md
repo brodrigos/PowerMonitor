@@ -1,58 +1,107 @@
-# PowerMonitor Pro - Monitoramento de Energia
+# PowerMonitor Pro
 
-Uma aplicação completa para monitorar o consumo de energia do seu computador em tempo real.
+Monitoramento de consumo elétrico de um PC **sem equipamento de medição de corrente** — sem alicate amperímetro e sem tomada inteligente obrigatória.
 
-## Funcionalidades
+O objetivo do projeto é responder, com o menor erro possível: *quanto este computador está consumindo da tomada agora e quantos kWh já gastou?*
 
-- Monitoramento em tempo real de CPU, GPU, RAM e consumo de energia
-- Interface gráfica moderna com Tkinter
-- Identificação de processos mais intensivos em recursos
-- Sistema de alertas para consumo excessivo
-- Relatórios detalhados com estatísticas
-- Exportação de dados em CSV e Excel
+## Como a potência é estimada
+
+Modelo em `modules/power_model.py`, leituras reais em `modules/sensors.py`.
+
+```
+AC (tomada) = (CPU + GPU + plataforma) / eficiência da fonte + monitor
+```
+
+Cada parte, em ordem de confiança:
+
+| Componente | Fonte preferida (medição real) | Fallback (modelo) |
+|---|---|---|
+| CPU | RAPL: `/sys/class/powercap/intel-rapl:0/energy_uj` (delta de energia / tempo) | `idle + (TDP − idle) · carga^1.5` |
+| GPU dedicada | NVML via `nvidia-smi --query-gpu=power.draw` ou hwmon `power1_average` (AMD) | `idle + (TDP − idle) · carga^1.4`, com piso de 25% quando há carga |
+| Placa-mãe, RAM, discos, fans | contagem real de SSDs/HDDs (`/sys/block/.../rotational`), RAM total | 15 W (desktop) / 4 W (notebook), 0,35 W por GB de RAM, 1,2–5 W por SSD, 4,5–8 W por HDD, 2,5 W por fan, bomba de AIO opcional |
+| Fonte (DC → AC) | selo 80 PLUS informado pelo usuário | curva 80 PLUS: 80–86% (Bronze), 88–90% (Gold), 91–93% (Platinum) conforme a carga |
+| Calibração | 2+ leituras de tomada (`--calibrate`) | escala 1.0, offset 0 |
+
+Por que isso importa: um modelo linear ingênuo (`watts = carga% × 100`) mostra **0 W com o PC ocioso** — quando um desktop real fica entre 35 e 70 W — e ignora que a fonte perde 10–18% na conversão. Os erros se acumulam no mesmo sentido (subestima), então o valor final ficava muito longe da realidade.
+
+Há três níveis de confiança informados pelo app:
+
+- **alta (±8%)**: leitura RAPL da CPU e/ou NVML da GPU, ou modelo calibrado contra uma medição;
+- **média (±15%)**: uma das duas fontes medidas;
+- **baixa (±25%)**: apenas modelo físico (caso típico no Windows, sem NVML nem RAPL).
+
+### Calibração (o caminho para "o mais próximo da realidade")
+
+Com uma única leitura externa (uma tomada inteligente emprestada, um medidor de painel, ou até a etiqueta do fabricante) o erro cai muito:
+
+```bash
+python main.py --calibrate
+```
+
+O app mede o modelo em repouso e em carga, pede o valor real em cada ponto e ajusta `AC_final = AC_modelo × escala + offset` por mínimos quadrados (mostrando o R²). O resultado vai para `data/config.json` e passa a valer para CLI, interface e servidor.
+
+Também dá para ajustar à mão em **Configurações**: TDP da CPU/GPU, potência e selo da fonte, monitor e os coeficientes de calibração. O TDP da CPU é o parâmetro que mais muda o resultado.
 
 ## Instalação
 
-1. Instale as dependências:
 ```bash
-pip install -r requirements.txt
+pip install -r requirements.txt     # ou: python install.py
 ```
 
-2. Execute a aplicação:
-```bash
-python main.py
-```
-
-## Estrutura do Projeto
-
-```
-PowerMonitor/
-├── main.py              # Ponto de entrada principal
-├── requirements.txt     # Dependências
-├── README.md           # Documentação
-├── modules/            # Módulos principais
-│   ├── power_monitor.py     # Monitoramento de energia
-│   ├── alert_system.py      # Sistema de alertas
-│   └── data_exporter.py     # Exportação de dados
-├── ui/                 # Interface gráfica
-│   └── main.py              # Interface principal
-├── data/               # Dados salvos
-└── logs/               # Logs da aplicação
-```
+Python 3.9+. `tkinter` vem com o Python (no Linux: `sudo apt install python3-tk`).
 
 ## Uso
 
-- **Iniciar/Parar**: Botões para controlar o monitoramento
-- **Exportar**: Salve dados em CSV para análise posterior
-- **Alertas**: Configure limites para notificações
-- **Configurações**: Ajuste intervalo de amostragem e outros parâmetros
+```bash
+python main.py                 # interface gráfica (Tkinter)
+python main.py --web           # dashboard em http://127.0.0.1:9090
+python main.py --web --host 0.0.0.0 --port 8080   # acessível na rede
+python main.py --once          # uma amostra com o detalhamento do cálculo
+python main.py --calibrate     # calibração guiada
+python test_console.py         # verificação rápida de todo o fluxo
+python -m unittest discover -s tests -v
+```
 
-## Requisitos
+### API HTTP
 
-- Python 3.8+
-- Windows 10/11
-- Dependências listadas em requirements.txt
+| Rota | Conteúdo |
+|---|---|
+| `GET /` | dashboard (`index.html`) |
+| `GET /api/stats` | estatísticas atuais (potência AC/DC, médias, kWh, precisão, fontes) |
+| `GET /api/history?limit=N` | histórico de amostras |
+| `GET /api/processes` | processos com maior uso de CPU |
+| `GET /api/info` | perfil de hardware detectado, notas e calibração |
+| `GET /api/collect` | força uma amostra imediata |
+
+O servidor escuta em `127.0.0.1` por padrão. Ele expõe nomes de processos e dados do sistema **sem autenticação**: só use `--host 0.0.0.0` em rede confiável. CORS fica desligado a menos que `--allow-cors` seja passado (evita que qualquer site aberto no navegador leia a API local).
+
+## Estrutura
+
+```
+PowerMonitor/
+├── main.py                  # CLI: GUI, servidor, amostra única, calibração
+├── server.py                # API HTTP + dashboard (ThreadingHTTPServer)
+├── index.html               # dashboard web
+├── modules/
+│   ├── power_model.py       # modelo físico, eficiência da fonte, calibração
+│   ├── sensors.py           # RAPL, NVML/nvidia-smi, hwmon AMD
+│   ├── power_monitor.py     # coleta, energia (kWh), histórico, perfil detectado
+│   ├── alert_system.py      # limites de potência/temperatura/CPU/RAM
+│   ├── data_exporter.py     # CSV, JSON, Excel, relatório em texto
+│   └── config_store.py      # configuração única (data/config.json)
+├── ui/main.py               # interface Tkinter com gráfico
+├── tests/                   # testes do modelo de potência
+└── data/                    # histórico e configuração (gerados em execução)
+```
+
+## Precisão: o que ainda não é medido
+
+- Placa-mãe, RAM e fans usam valores típicos, não sensores (a maioria das placas não expõe esses dados ao SO).
+- Em Windows não há RAPL: a potência da CPU é modelada pelo TDP. GPUs NVIDIA continuam medidas via NVML.
+- Perdas de VRM, RGB, USB e watercooler customizado entram como `peripherals_watts` (Configurações).
+- Em notebook com bateria, a potência é calculada sem perdas de fonte e sem perdas de carga da bateria.
+- Buracos de coleta (app fechado, suspensão) não geram energia — o kWh acumulado é a soma das amostras reais.
 
 ## Licença
 
-Este projeto está sob a licença MIT.
+MIT.
