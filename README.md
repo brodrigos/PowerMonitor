@@ -10,6 +10,10 @@ Dashboard com potência AC, carga de CPU/GPU/RAM, energia da sessão, precisão 
 
 ![Dashboard do PowerMonitor com potência, energia e gráfico em tempo real](screenshots/dashboard.png)
 
+Dashboard web (`python main.py --web`), que serve a mesma leitura no navegador via API HTTP:
+
+![Dashboard web do PowerMonitor aberto no navegador](screenshots/dashboard_web.png)
+
 Histórico persistido em disco — recarregado ao abrir o app e filtrável:
 
 ![Aba Histórico com as amostras salvas](screenshots/historico.png)
