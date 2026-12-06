@@ -31,6 +31,7 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from modules.config_store import apply_to_monitor, load_config
+from modules.paths import app_dir, resource_dir
 from modules.power_monitor import PowerMonitor
 
 
@@ -113,13 +114,16 @@ class PowerMonitorHandler(http.server.BaseHTTPRequestHandler):
         self._send_body(body, 'application/json; charset=utf-8', status=status)
 
     def _serve_file(self, filename, content_type):
-        path = os.path.join(PROJECT_ROOT, filename)
-        try:
-            with open(path, 'rb') as handle:
-                body = handle.read()
-        except OSError:
-            return self._send_body(f'{filename} não encontrado'.encode(), 'text/plain; charset=utf-8', status=404)
-        return self._send_body(body, content_type)
+        # Em executável, o index.html vem embutido (resource_dir); ao lado do .exe
+        # fica a cópia que o usuário pode editar.
+        for base in (app_dir(), resource_dir()):
+            try:
+                with open(os.path.join(base, filename), 'rb') as handle:
+                    body = handle.read()
+            except OSError:
+                continue
+            return self._send_body(body, content_type)
+        return self._send_body(f'{filename} não encontrado'.encode(), 'text/plain; charset=utf-8', status=404)
 
     def log_message(self, format_string, *args):
         if getattr(self.server, 'verbose', False):

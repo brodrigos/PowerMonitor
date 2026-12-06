@@ -11,8 +11,10 @@ from __future__ import annotations
 import json
 import os
 
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CONFIG_PATH = os.path.join(PROJECT_ROOT, 'data', 'config.json')
+from modules.paths import data_file
+
+# Ao rodar de um executável, `data/` fica ao lado do .exe (ver modules/paths.py)
+CONFIG_PATH = data_file('config.json')
 
 DEFAULTS = {
     'sample_interval': 3,
@@ -26,6 +28,8 @@ DEFAULTS = {
     },
     'calibration': {'scale': 1.0, 'offset_watts': 0.0},
     'profile': {},
+    # Servidor web (usado pelo serviço do Windows e por quem lê a configuração)
+    'web': {'host': '127.0.0.1', 'port': 9090, 'verbose': False},
 }
 
 PROFILE_KEYS = (

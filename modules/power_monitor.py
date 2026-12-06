@@ -25,14 +25,14 @@ from datetime import datetime
 import psutil
 
 from modules.alert_system import AlertSystem
+from modules.paths import data_file
 from modules.power_model import PowerModel, guess_gpu_tdp
 from modules.sensors import SensorHub
 
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
 DEFAULT_CONFIG = {
     'sample_interval': 3,
-    'storage_file': os.path.join(PROJECT_ROOT, 'data', 'consumption_history.json'),
+    # Ao rodar de um executável, `data/` fica ao lado do .exe
+    'storage_file': data_file('consumption_history.json'),
     'max_records': 10000,
     'persist_every': 20,
     'profile': None,

@@ -1,0 +1,8 @@
+# Dependências extras para rodar o PowerMonitor como serviço do Windows
+# (service_windows.py e package_service.py). No Windows:
+#   pip install -r requirements-windows.txt
+
+-r requirements.txt
+
+# Serviço nativo do Windows (ServiceFramework, SCM, Event Log)
+pywin32>=306

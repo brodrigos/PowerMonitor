@@ -80,6 +80,42 @@ python test_console.py         # verificação rápida de todo o fluxo
 python -m unittest discover -s tests -v
 ```
 
+### Serviço do Windows (dashboard sem janela)
+
+Para deixar o dashboard sempre no ar, sem nenhuma janela aberta, existe um serviço nativo do Windows (`service_windows.py`). Ele roda o mesmo servidor do `--web`; a interface Tkinter não entra no serviço porque um serviço não tem sessão de usuário.
+
+Pré-requisito no Windows: `pip install -r requirements-windows.txt` (traz o `pywin32`).
+
+```bat
+python package_service.py      :: gera dist\PowerMonitorService\PowerMonitorService.exe
+cd dist\PowerMonitorService
+PowerMonitorService.exe install    :: instala com início automático
+PowerMonitorService.exe start      :: sobe agora em http://127.0.0.1:9090
+PowerMonitorService.exe stop
+PowerMonitorService.exe remove     :: desinstala
+```
+
+`install`, `start`, `stop` e `remove` precisam de um prompt **como Administrador**. Sem gerar o `.exe`, dá para instalar direto do código:
+
+```bat
+python service_windows.py install
+python service_windows.py debug    :: primeiro plano, útil para ver o erro no console
+```
+
+Host e porta do serviço vêm de `data/config.json` (`"web": {"host": "0.0.0.0", "port": 8080}`), graváveis no próprio comando: `PowerMonitorService.exe install --host 0.0.0.0 --port 8080`. As variáveis `POWERMONITOR_HOST` e `POWERMONITOR_PORT` têm precedência. O padrão é `127.0.0.1:9090`, válido só nesta máquina — a API não tem autenticação. Logs em `data/logs/service.log`, ao lado do executável.
+
+### Instalador (release)
+
+Cada tag `v*` dispara o workflow `.github/workflows/release.yml`, que compila **no Windows** o executável da interface (`package.py`), o do serviço (`package_service.py`) e o instalador Inno Setup (`installer/PowerMonitor.iss`), anexando `PowerMonitorSetup-<versão>.exe` ao release.
+
+O instalador põe o app em `Arquivos de Programas\PowerMonitor`, cria os atalhos no Menu Iniciar e oferece a tarefa opcional de instalar o dashboard como serviço (desmarcada por padrão). Para gerar o instalador numa máquina Windows:
+
+```bat
+python package.py
+python package_service.py
+"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\PowerMonitor.iss
+```
+
 ### API HTTP
 
 | Rota | Conteúdo |
@@ -99,6 +135,8 @@ O servidor escuta em `127.0.0.1` por padrão. Ele expõe nomes de processos e da
 PowerMonitor/
 ├── main.py                  # CLI: GUI, servidor, amostra única, calibração
 ├── server.py                # API HTTP + dashboard (ThreadingHTTPServer)
+├── service_windows.py       # serviço do Windows (pywin32) do dashboard
+├── package_service.py       # build do .exe do serviço (PyInstaller)
 ├── index.html               # dashboard web
 ├── modules/
 │   ├── power_model.py       # modelo físico, eficiência da fonte, calibração
@@ -106,6 +144,7 @@ PowerMonitor/
 │   ├── power_monitor.py     # coleta, energia (kWh), histórico, perfil detectado
 │   ├── alert_system.py      # limites de potência/temperatura/CPU/RAM
 │   ├── data_exporter.py     # CSV, JSON, Excel, relatório em texto
+│   ├── paths.py             # data/ e recursos quando roda como .exe
 │   └── config_store.py      # configuração única (data/config.json)
 ├── ui/main.py               # interface Tkinter com gráfico
 ├── tests/                   # testes do modelo de potência
