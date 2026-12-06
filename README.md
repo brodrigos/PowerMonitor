@@ -4,6 +4,20 @@ Monitoramento de consumo elétrico de um PC **sem equipamento de medição de co
 
 O objetivo do projeto é responder, com o menor erro possível: *quanto este computador está consumindo da tomada agora e quantos kWh já gastou?*
 
+## Capturas de tela
+
+Dashboard com potência AC, carga de CPU/GPU/RAM, energia da sessão, precisão informada e o gráfico das últimas amostras:
+
+![Dashboard do PowerMonitor com potência, energia e gráfico em tempo real](screenshots/dashboard.png)
+
+Histórico persistido em disco — recarregado ao abrir o app e filtrável:
+
+![Aba Histórico com as amostras salvas](screenshots/historico.png)
+
+Configurações do modelo (TDP, fonte, calibração):
+
+![Diálogo de Configurações do modelo](screenshots/configuracoes.png)
+
 ## Como a potência é estimada
 
 Modelo em `modules/power_model.py`, leituras reais em `modules/sensors.py`.

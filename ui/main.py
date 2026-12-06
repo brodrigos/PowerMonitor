@@ -577,6 +577,7 @@ class PowerMonitorApp:
         window = tk.Toplevel(self.root)
         window.title('Configurações do modelo')
         window.geometry('460x520')
+        window.minsize(460, 520)
         window.configure(bg=BG)
         frame = ttk.Frame(window, padding=16)
         frame.pack(fill='both', expand=True)
@@ -651,6 +652,11 @@ class PowerMonitorApp:
         buttons.pack(fill='x', pady=16)
         ttk.Button(buttons, text='Salvar', command=save).pack(side='right', padx=4)
         ttk.Button(buttons, text='Cancelar', command=window.destroy).pack(side='right')
+
+        # A altura fixa de 520 px cortava os botões Salvar/Cancelar: cresce
+        # até o conteúdo (mantendo 520 como piso) em vez de cortar o formulário.
+        window.update_idletasks()
+        window.geometry(f'460x{max(520, window.winfo_reqheight())}')
 
     # ------------------------------------------------------------------- status
     def add_status_message(self, message):
