@@ -104,11 +104,11 @@ python service_windows.py debug    :: primeiro plano, útil para ver o erro no c
 
 Host e porta do serviço vêm de `data/config.json` (`"web": {"host": "0.0.0.0", "port": 8080}`), graváveis no próprio comando: `PowerMonitorService.exe install --host 0.0.0.0 --port 8080`. As variáveis `POWERMONITOR_HOST` e `POWERMONITOR_PORT` têm precedência. O padrão é `127.0.0.1:9090`, válido só nesta máquina — a API não tem autenticação. Logs em `data/logs/service.log`, ao lado do executável.
 
-### Instalador (release)
+### Instalador
 
-Cada tag `v*` dispara o workflow `.github/workflows/release.yml`, que compila **no Windows** o executável da interface (`package.py`), o do serviço (`package_service.py`) e o instalador Inno Setup (`installer/PowerMonitor.iss`), anexando `PowerMonitorSetup-<versão>.exe` ao release.
+O release traz um **instalador portátil**: descompacte e rode `instalar.bat` (em `installer/`). Ele copia o app para `%LOCALAPPDATA%\PowerMonitor`, instala as dependências, pergunta se quer registrar o dashboard como serviço do Windows e cria o atalho no Menu Iniciar. Requer Python 3.9+ no PATH; `desinstalar.bat` remove o serviço, a pasta e o atalho.
 
-O instalador põe o app em `Arquivos de Programas\PowerMonitor`, cria os atalhos no Menu Iniciar e oferece a tarefa opcional de instalar o dashboard como serviço (desmarcada por padrão). Para gerar o instalador numa máquina Windows:
+Para um instalador `.exe` tradicional, `installer/PowerMonitor.iss` (Inno Setup 6) empacota os dois executáveis do PyInstaller — a interface (`package.py`) e o serviço (`package_service.py`) — com a tarefa opcional de instalar o serviço. Ele precisa ser compilado **no Windows**, porque PyInstaller e pywin32 não fazem cross-compile:
 
 ```bat
 python package.py
