@@ -164,7 +164,7 @@ PowerMonitor/
 ├── modules/
 │   ├── power_model.py       # modelo físico, eficiência da fonte, calibração
 │   ├── sensors.py           # RAPL, NVML/nvidia-smi, hwmon AMD
-│   ├── temperature.py       # temperatura da CPU (psutil ou WMI no Windows)
+│   ├── temperature.py       # temperatura (psutil; LHM HTTP/WMI ou ACPI no Windows)
 │   ├── power_monitor.py     # coleta, energia (kWh), histórico, perfil detectado
 │   ├── alert_system.py      # limites de potência/temperatura/CPU/RAM
 │   ├── data_exporter.py     # CSV, JSON, Excel, relatório em texto

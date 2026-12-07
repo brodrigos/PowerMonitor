@@ -115,6 +115,46 @@ class LhmTreeTests(unittest.TestCase):
         self.assertIsNone(parse_lhm_data({}))
         self.assertIsNone(parse_lhm_data(None))
 
+    def test_ohm_power_sensor_is_not_temperature(self):
+        """OpenHardwareMonitor não manda Type/SensorId; 65 W não é 65 °C."""
+        tree = {'Text': 'Sensor', 'Children': [{
+            'Text': 'QuadCore Intel Core i7', 'Children': [
+                {'Text': 'Temperatures', 'Children': [
+                    {'Text': 'CPU Package', 'Value': '31,0 °C'}]},
+                {'Text': 'Powers', 'Children': [
+                    {'Text': 'CPU Package', 'Value': '65,0 W'}]},
+            ],
+        }]}
+        self.assertEqual(parse_lhm_data(tree), 31.0)
+
+    def test_ohm_numeric_inside_temperatures_group(self):
+        tree = {'Text': 'Sensor', 'Children': [{
+            'Text': 'CPU', 'Children': [{'Text': 'Temperatures', 'Children': [
+                {'Text': 'CPU Package', 'Value': 31.0}]}],
+        }]}
+        self.assertEqual(parse_lhm_data(tree), 31.0)
+
+    def test_ohm_numeric_without_any_temperature_signal_is_rejected(self):
+        tree = {'Text': 'Sensor', 'Children': [{
+            'Text': 'CPU', 'Children': [{'Text': 'Sensors', 'Children': [
+                {'Text': 'CPU Package', 'Value': 65.0}]}],
+        }]}
+        self.assertIsNone(parse_lhm_data(tree))
+
+    def test_ohm_power_only_returns_none(self):
+        tree = {'Text': 'Sensor', 'Children': [{
+            'Text': 'CPU', 'Children': [{'Text': 'Powers', 'Children': [
+                {'Text': 'CPU Package', 'Value': '65,0 W'}]}],
+        }]}
+        self.assertIsNone(parse_lhm_data(tree))
+
+    def test_ohm_generic_motherboard_temperature_is_not_cpu(self):
+        tree = {'Text': 'Sensor', 'Children': [{
+            'Text': 'Motherboard', 'Children': [{'Text': 'Temperatures', 'Children': [
+                {'Text': 'Temperature #1', 'Value': '30,0 °C'}]}],
+        }]}
+        self.assertIsNone(parse_lhm_data(tree))
+
 
 class LhmHttpTests(unittest.TestCase):
     def test_reads_data_json(self):

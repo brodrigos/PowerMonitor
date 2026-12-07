@@ -376,7 +376,7 @@ class PowerMonitor:
 
     def _cpu_temperature(self):
         # `psutil.sensors_temperatures()` não existe no Windows; quem resolve
-        # os dois sistemas é o `CpuTemperature` (WMI no Windows).
+        # os dois sistemas é o `CpuTemperature` (LHM HTTP, WMI ou ACPI).
         return self.temperature.read()
 
     def _disk_io_rate(self):

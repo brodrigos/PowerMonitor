@@ -123,6 +123,26 @@ def parse_lhm_value(raw):
     return round(value, 1) if _plausible(value) else None
 
 
+# Unidades que aparecem no mesmo nó do data.json e não são temperatura. O
+# "CPU Package" existe como temperatura e como potência, com o mesmo nome.
+_OTHER_UNITS = (' w', ' v', ' a', 'rpm', 'mhz', 'gb', 'mb', 'kb', '%')
+
+
+def _value_is_other_unit(raw):
+    text = str(raw or '').strip().lower()
+    return any(unit in text for unit in _OTHER_UNITS)
+
+
+def _value_is_temperature(raw):
+    text = str(raw or '').strip().lower()
+    return '°c' in text or text.endswith('c')
+
+
+def _looks_cpu_name(name):
+    return any(token in str(name or '').lower()
+               for token in ('cpu', 'package', 'tctl', 'tdie', 'core'))
+
+
 def pick_lhm_sensor(entries):
     """Escolhe a temperatura da CPU dentre os sensores do LibreHardwareMonitor.
 
@@ -172,14 +192,29 @@ def parse_lhm_data(payload):
                 walk(child, ancestors + [str(node.get('Text') or '')])
             return
 
-        sensor_type = str(node.get('Type') or '')
-        if sensor_type and sensor_type != 'Temperature':
-            return
-        value = parse_lhm_value(node.get('Value'))
+        raw_value = node.get('Value')
+        sensor_type = str(node.get('Type') or '').strip()
+        sensor_id = str(node.get('SensorId') or node.get('HardwareId') or '').lower()
+        parent_names = [str(ancestor or '').lower() for ancestor in ancestors[-2:]]
+
+        if sensor_type:
+            if sensor_type.lower() != 'temperature':
+                return
+        else:
+            # OpenHardwareMonitor (e LHM antigo) não manda `Type` nem
+            # `SensorId`: sem um sinal de temperatura, "CPU Package" pode ser
+            # a potência (65 W) e não pode virar 65 °C.
+            looks_temperature = (
+                'temperature' in sensor_id
+                or any('temperature' in name for name in parent_names)
+                or _value_is_temperature(raw_value)
+            )
+            if not looks_temperature or _value_is_other_unit(raw_value):
+                return
+
+        value = parse_lhm_value(raw_value)
         if value is None:
             return
-
-        sensor_id = str(node.get('SensorId') or node.get('HardwareId') or '').lower()
         if sensor_id:
             has_sensor_ids = True
             if any(hint in sensor_id for hint in
@@ -195,10 +230,11 @@ def parse_lhm_data(payload):
     value = pick_lhm_sensor(cpu_entries)
     if value is not None:
         return value
-    # Sem SensorId (OpenHardwareMonitor antigo) não dá para classificar; aí
-    # vale o nome do sensor, que `pick_lhm_sensor` filtra por CPU/GPU.
+    # Sem SensorId (OpenHardwareMonitor antigo) não dá para classificar pelo
+    # hardware; só aceita nome que claramente é de CPU (Package/Tctl/Core...).
     if not has_sensor_ids:
-        return pick_lhm_sensor(other_entries)
+        return pick_lhm_sensor([item for item in other_entries
+                                if _looks_cpu_name(item[0])])
     return None
 
 
