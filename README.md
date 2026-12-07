@@ -143,6 +143,19 @@ python installer\make_zip.py
 
 Os dois arquivos de instalação são gerados automaticamente pelo workflow a cada tag `v*`, junto com a suíte de testes. O workflow também tem um job **ponta a ponta no Windows** que instala o `.exe` como serviço, inicia, exige `status` = 0, chama `/api/stats` até responder 200 e então para e remove o serviço — é o que prova que o serviço realmente sobe, e não só que o contrato do pywin32 está certo.
 
+### Publicar uma versão
+
+Um comando faz o fluxo completo — versão nos dois arquivos, testes, commit, tag, push, espera do CI, notas e remoção da versão anterior —, para nunca sobrar mais de uma opção de download:
+
+```bash
+export GITHUB_TOKEN=...          # token com permissão de escrita no repositório
+python scripts/release.py        # próxima patch (1.0.17 -> 1.0.18)
+python scripts/release.py 1.1.0  # versão explícita
+python scripts/release.py --dry-run --notes destaques.md
+```
+
+O script exige árvore limpa, roda a suíte local **antes** do push, cria a tag anotada, aguarda o workflow `instalador` terminar com sucesso, escreve as notas (commits desde o release anterior, lista dos arquivos e o texto opcional de `--notes`) e então apaga os releases e tags antigos. No fim ele confere pela API que restaram exatamente um release e uma tag; se a conferência falhar, sai com erro em vez de fingir sucesso.
+
 ### API HTTP
 
 | Rota | Conteúdo |
