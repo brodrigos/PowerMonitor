@@ -32,10 +32,13 @@ class _FakeGitHub(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         state = self.state
         if parsed.path.endswith('/actions/runs'):
-            run = dict(state['run'])
-            run.setdefault('id', 42)
-            run.setdefault('html_url', 'http://fake/run/42')
-            return self._json({'workflow_runs': [run]})
+            runs = [dict(item) for item in state.get('runs') or [state['run']]]
+            for run in runs:
+                run.setdefault('id', 42)
+                run.setdefault('html_url', 'http://fake/run/42')
+                run.setdefault('name', 'instalador')
+                run.setdefault('path', '.github/workflows/release.yml')
+            return self._json({'workflow_runs': runs})
         if parsed.path.endswith('/releases'):
             return self._json(state['releases'])
         if parsed.path.endswith('/git/refs/tags'):
@@ -104,6 +107,57 @@ class ReleaseFlowTests(unittest.TestCase):
                                     log=lambda *_: None)
 
         self.assertIn('não terminou', str(context.exception))
+
+    def test_espera_o_workflow_instalador_e_ignora_o_layout(self):
+        # O `layout` também roda na tag e está em andamento: se ele fosse
+        # escolhido, o script esperaria um job que não publica anexo nenhum.
+        _FakeGitHub.state['runs'] = [
+            {'id': 98, 'head_sha': 'a' * 40, 'head_branch': 'v1.0.19',
+             'name': 'layout', 'path': '.github/workflows/layout.yml',
+             'status': 'in_progress', 'conclusion': None},
+            {'id': 99, 'head_sha': 'a' * 40, 'head_branch': 'v1.0.19',
+             'name': 'instalador', 'path': '.github/workflows/release.yml',
+             'status': 'completed', 'conclusion': 'success'},
+        ]
+
+        run = self.api.await_workflow('a' * 40, 'v1.0.19', timeout=2, interval=0,
+                                      log=lambda *_: None)
+
+        self.assertEqual(run['id'], 99)
+        self.assertEqual(run['name'], 'instalador')
+
+    def test_layout_sozinho_nao_vale_como_ci_do_release(self):
+        _FakeGitHub.state['runs'] = [
+            {'id': 98, 'head_sha': 'a' * 40, 'head_branch': 'v1.0.19',
+             'name': 'layout', 'path': '.github/workflows/layout.yml',
+             'status': 'completed', 'conclusion': 'success'},
+        ]
+
+        with self.assertRaises(SystemExit) as context:
+            self.api.await_workflow('a' * 40, 'v1.0.19', timeout=0, interval=0,
+                                    log=lambda *_: None)
+
+        self.assertIn('não terminou', str(context.exception))
+
+    def test_tag_local_antiga_e_apagada(self):
+        chamadas = []
+        original = release.git
+        release.git = lambda *args, **kwargs: chamadas.append(args) or (
+            'v1.0.18\n' if args == ('tag', '-l', 'v1.0.18') else '')
+        self.addCleanup(setattr, release, 'git', original)
+
+        self.assertTrue(release.delete_local_tag('v1.0.18'))
+        self.assertEqual(chamadas, [('tag', '-l', 'v1.0.18'),
+                                    ('tag', '-d', 'v1.0.18')])
+
+    def test_tag_local_ausente_nao_e_apagada(self):
+        chamadas = []
+        original = release.git
+        release.git = lambda *args, **kwargs: chamadas.append(args) or ''
+        self.addCleanup(setattr, release, 'git', original)
+
+        self.assertFalse(release.delete_local_tag('v1.0.12'))
+        self.assertEqual(chamadas, [('tag', '-l', 'v1.0.12')])
 
     def test_outra_tag_nao_conta_como_o_ci_do_release(self):
         _FakeGitHub.state['run']['head_branch'] = 'v1.0.18'

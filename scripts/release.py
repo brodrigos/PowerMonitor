@@ -40,6 +40,12 @@ VERSION_PY = os.path.join('modules', 'version.py')
 ISS = os.path.join('installer', 'PowerMonitor.iss')
 VERSION_RE = re.compile(r'^\d+\.\d+\.\d+$')
 TAG_PREFIX = 'v'
+# O `layout` também roda em pushes de tag (ele observa `index.html` e
+# `vendor/**`), então a busca por runs da tag encontra mais de um. Só este
+# workflow monta e anexa os arquivos do release; esperar pelo outro poderia
+# travar o script ou liberar o release antes dos anexos existirem.
+WORKFLOW_NAME = 'instalador'
+WORKFLOW_FILE = 'release.yml'
 # Commit do próprio script não entra nas notas: ele só repete o número.
 RUIDO = re.compile(r'^chore: vers[ãa]o\b', re.IGNORECASE)
 
@@ -144,6 +150,14 @@ def releases_to_remove(releases, keep_tag):
     return [r for r in releases if r.get('tag_name') != keep_tag]
 
 
+def is_release_workflow(run):
+    """O run é do workflow que publica os anexos do release?"""
+    nome = (run.get('name') or '').strip()
+    caminho = (run.get('path') or '').replace('\\', '/')
+    return (nome == WORKFLOW_NAME or caminho == WORKFLOW_FILE
+            or caminho.endswith('/' + WORKFLOW_FILE))
+
+
 # --------------------------------------------------------------------------
 # GitHub
 # --------------------------------------------------------------------------
@@ -206,7 +220,8 @@ class GitHub:
     def workflow_run(self, sha, tag):
         runs = self.get('/actions/runs?event=push&per_page=50').get('workflow_runs', [])
         for run in runs:
-            if run.get('head_sha') == sha and run.get('head_branch') == tag:
+            if (run.get('head_sha') == sha and run.get('head_branch') == tag
+                    and is_release_workflow(run)):
                 return run
         return None
 
@@ -276,6 +291,14 @@ def commits_since(previous_tag):
         return git('log', '--no-merges', '--pretty=format:%s',
                    '%s..HEAD' % previous_tag).splitlines()
     return git('log', '--no-merges', '--pretty=format:%s', '-20').splitlines()
+
+
+def delete_local_tag(tag):
+    """Remove a tag do clone local, se ainda existir depois do remoto."""
+    if git('tag', '-l', tag):
+        git('tag', '-d', tag)
+        return True
+    return False
 
 
 def previous_tag(releases, keep_tag):
@@ -373,7 +396,11 @@ def main(argv=None):
     for antigo in remover:
         api.delete_release(antigo['id'], antigo['tag_name'])
         api.delete_tag(antigo['tag_name'])
-        print('removido: release e tag %s' % antigo['tag_name'])
+        # Sem isso a tag antiga ficava só no clone local, apontando para um
+        # release que não existe mais no GitHub.
+        local = delete_local_tag(antigo['tag_name'])
+        print('removido: release e tag remota %s%s'
+              % (antigo['tag_name'], ' (e tag local)' if local else ''))
 
     restantes = api.releases()
     tags = api.tags()
