@@ -10,7 +10,7 @@
 ;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\PowerMonitor.iss
 
 #define AppName "PowerMonitor Pro"
-#define AppVersion "1.0.16"
+#define AppVersion "1.0.17"
 #define AppPublisher "brodrigos"
 #define AppUrl "https://github.com/brodrigos/PowerMonitor"
 
