@@ -63,7 +63,18 @@ class NotasTests(unittest.TestCase):
         self.assertNotIn('- chore: versão 1.0.18', notas, 'o commit da versão é ruído')
         self.assertIn('`PowerMonitorSetup-1.0.18.exe` (47.8 MB)', notas)
         self.assertIn('`PowerMonitor-1.0.18-instalador.zip` (845 KB)', notas)
-        self.assertIn('PowerMonitorSetup-1.0.18.exe', notas.splitlines()[-1])
+        # Com anexos, os nomes aparecem uma única vez: a lista de arquivos
+        # basta, sem a linha final repetindo instalador e portátil.
+        self.assertNotIn('**Instalador:**', notas)
+        self.assertEqual(notas.count('PowerMonitorSetup-1.0.18.exe'), 1)
+        self.assertEqual(notas.count('PowerMonitor-1.0.18-instalador.zip'), 1)
+
+    def test_notas_sem_anexos_indicam_os_nomes_esperados(self):
+        notas = release.build_notes('1.0.19', ['fix: algo'])
+        self.assertNotIn('## Arquivos', notas)
+        self.assertTrue(notas.strip().endswith(
+            '**Instalador:** `PowerMonitorSetup-1.0.19.exe` · '
+            '**portátil:** `PowerMonitor-1.0.19-instalador.zip`'))
 
     def test_notas_sem_commits_nao_mente(self):
         notas = release.build_notes('1.0.18', [], anterior='1.0.17')

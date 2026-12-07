@@ -129,11 +129,13 @@ def build_notes(version, commits, assets=(), extra='', anterior=None):
         linhas.append('- Nenhuma mudança registrada desde a versão anterior.')
     linhas.append('')
     if assets:
+        # Com anexos, os nomes já aparecem na lista abaixo dos botões de
+        # download: repetir numa linha final só duplicava o mesmo texto.
         linhas += ['## Arquivos', '']
         linhas += ['- `%s` (%s)' % (nome, format_bytes(tamanho)) for nome, tamanho in assets]
-        linhas.append('')
-    linhas.append('**Instalador:** `PowerMonitorSetup-%s.exe` · '
-                  '**portátil:** `PowerMonitor-%s-instalador.zip`' % (version, version))
+    else:
+        linhas.append('**Instalador:** `PowerMonitorSetup-%s.exe` · '
+                      '**portátil:** `PowerMonitor-%s-instalador.zip`' % (version, version))
     return '\n'.join(linhas).strip() + '\n'
 
 
