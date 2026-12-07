@@ -38,9 +38,11 @@ jobs:
           python -c "from modules.temperature import CpuTemperature; t = CpuTemperature(); print('cpu_temp:', t.read()); print('status:', t.status())"
           # O runner é uma VM: sem zona ACPI e sem LibreHardwareMonitor, a
           # leitura é None. Isto mostra se a consulta WMI em si funciona.
-          powershell -NoProfile -Command "Get-CimClass -Namespace root/WMI -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | Select-Object -ExpandProperty CimClassName"
-          powershell -NoProfile -Command "Get-CimInstance -Namespace root/WMI -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | Format-List InstanceName,CurrentTemperature"
-          powershell -NoProfile -Command "Get-CimClass -Namespace root/LibreHardwareMonitor -ClassName Sensor -ErrorAction SilentlyContinue | Select-Object -ExpandProperty CimClassName"
+          # `exit 0` porque uma classe sem instâncias (VM) faz o powershell
+          # terminar com código 1; ausência de sensor não é falha do build.
+          powershell -NoProfile -Command "Get-CimClass -Namespace root/WMI -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | Select-Object -ExpandProperty CimClassName; exit 0"
+          powershell -NoProfile -Command "Get-CimInstance -Namespace root/WMI -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | Format-List InstanceName,CurrentTemperature; exit 0"
+          powershell -NoProfile -Command "Get-CimClass -Namespace root/LibreHardwareMonitor -ClassName Sensor -ErrorAction SilentlyContinue | Select-Object -ExpandProperty CimClassName; exit 0"
 
       - name: Executável da interface gráfica
         run: python package.py
