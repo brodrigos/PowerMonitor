@@ -106,7 +106,7 @@ Host e porta do serviço vêm de `data/config.json` (`"web": {"host": "0.0.0.0",
 
 ### Instalador
 
-O release traz um **instalador portátil**: descompacte e rode `instalar.bat` (em `installer/`). Ele copia o app para `%LOCALAPPDATA%\PowerMonitor`, instala as dependências, pergunta se quer registrar o dashboard como serviço do Windows e cria o atalho no Menu Iniciar. Requer Python 3.9+ no PATH; `desinstalar.bat` remove o serviço, a pasta e o atalho.
+O release traz um **instalador portátil**: extraia o ZIP com o botão direito → *Extrair Tudo* e rode o `instalar.bat` da pasta extraída (executá-lo de dentro do ZIP não funciona, porque o Windows extrai só o script para uma pasta temporária — o instalador detecta isso e avisa). Ele copia o app para `%LOCALAPPDATA%\PowerMonitor`, instala as dependências, pergunta se quer registrar o dashboard como serviço do Windows e cria o atalho no Menu Iniciar. Requer Python 3.9+ no PATH; `desinstalar.bat` remove o serviço, a pasta e o atalho.
 
 Para um instalador `.exe` tradicional, `installer/PowerMonitor.iss` (Inno Setup 6) empacota os dois executáveis do PyInstaller — a interface (`package.py`) e o serviço (`package_service.py`) — com a tarefa opcional de instalar o serviço. Ele precisa ser compilado **no Windows**, porque PyInstaller e pywin32 não fazem cross-compile:
 
