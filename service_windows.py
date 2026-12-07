@@ -188,7 +188,7 @@ def _usage():
 def _admin_hint():
     return ('\n[ERRO] Esta ação precisa de Administrador.\n'
             '       Abra o Terminal/PowerShell como Administrador e repita o comando,\n'
-            '       ou clique com o botão direito em instalar.bat → "Executar como administrador".')
+            '       ou clique com o botão direito em instalar.bat -> "Executar como administrador".')
 
 
 def _service_state():

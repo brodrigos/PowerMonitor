@@ -202,6 +202,16 @@ class ServiceWindowsTests(unittest.TestCase):
         self.assertEqual(calls['dispatch'],
                          ['Initialize', 'PrepareToHostSingle', 'StartServiceCtrlDispatcher'])
 
+    def test_mensagens_do_console_cabem_em_cp1252(self):
+        # O console do Windows usa cp1252; um "→" (fora dessa tabela) derrubou
+        # o workflow com UnicodeEncodeError antes deste teste existir.
+        module, _ = self.load_service()
+
+        for mensagem in (module._usage(), module._admin_hint(),
+                        module.SERVICE_DESCRIPTION, module.SERVICE_DISPLAY_NAME):
+            with self.subTest(mensagem=mensagem[:40]):
+                mensagem.encode('cp1252')
+
     def test_porta_do_ambiente_tem_precedencia(self):
         module, _ = self.load_service()
         os.environ['POWERMONITOR_PORT'] = '8123'
