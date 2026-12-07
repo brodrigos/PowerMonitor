@@ -611,13 +611,20 @@
             return parts[2] + '/' + parts[1];
         };
         const hasPrice = () => Number(pricePerKwh) > 0;
-        const money = (value) => {
+        // `decimais` só é usado no preço do kWh: um valor como 0,175 não pode
+        // ser arredondado para 0,18 na legenda do cartão de custo.
+        const money = (value, decimais) => {
             if (value === null || value === undefined || value === '') return '—';
             const amount = Number(value);
             if (!isFinite(amount)) return '—';
             const code = (currency && currency.code) || 'USD';
+            const options = { style: 'currency', currency: code };
+            if (decimais) {
+                options.minimumFractionDigits = 2;
+                options.maximumFractionDigits = decimais;
+            }
             try {
-                return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: code }).format(amount);
+                return new Intl.NumberFormat('pt-BR', options).format(amount);
             } catch (e) {
                 return ((currency && currency.symbol) || '') + num(amount, 2);
             }
@@ -668,8 +675,10 @@
                 const todayCost = hasPrice() ? today.cost : null;
                 setCardValue('cardCost',
                     todayCost === null || todayCost === undefined ? '—' : money(todayCost));
+                // Mostra o preço configurado: sem ele, o custo exibido fica sem
+                // referência de quanto vale cada kWh.
                 document.getElementById('cardCostSub').textContent = hasPrice()
-                    ? 'Hoje · ' + currency.code
+                    ? 'Hoje · ' + currency.code + ' · ' + money(pricePerKwh, 4) + '/kWh'
                     : 'Preço do kWh não configurado';
                 document.getElementById('cardEnergySub').textContent = hasPrice()
                     ? 'Desde início · ' + money(stats.total_cost)
