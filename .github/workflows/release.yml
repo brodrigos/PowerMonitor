@@ -36,6 +36,11 @@ jobs:
         run: |
           python -c "import platform, psutil; print('sistema:', platform.system()); print('psutil.sensors_temperatures existe:', hasattr(psutil, 'sensors_temperatures'))"
           python -c "from modules.temperature import CpuTemperature; t = CpuTemperature(); print('cpu_temp:', t.read()); print('status:', t.status())"
+          # O runner é uma VM: sem zona ACPI e sem LibreHardwareMonitor, a
+          # leitura é None. Isto mostra se a consulta WMI em si funciona.
+          powershell -NoProfile -Command "Get-CimClass -Namespace root/WMI -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | Select-Object -ExpandProperty CimClassName"
+          powershell -NoProfile -Command "Get-CimInstance -Namespace root/WMI -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | Format-List InstanceName,CurrentTemperature"
+          powershell -NoProfile -Command "Get-CimClass -Namespace root/LibreHardwareMonitor -ClassName Sensor -ErrorAction SilentlyContinue | Select-Object -ExpandProperty CimClassName"
 
       - name: Executável da interface gráfica
         run: python package.py
@@ -64,6 +69,8 @@ jobs:
           fi
 
       - name: Publicar no release
+        # `workflow_dispatch` roda em uma branch e não tem release para anexar.
+        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: |
