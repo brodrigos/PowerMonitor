@@ -8,27 +8,33 @@ usuário); a interface gráfica continua no executável normal.
 
 Uso, num prompt **como Administrador**, na pasta do executável:
 
-    PowerMonitorService.exe install                    # início automático
-    PowerMonitorService.exe install --host 0.0.0.0     # acessível na rede
-    PowerMonitorService.exe install --port 8080 --startup demand
+    PowerMonitorService.exe install                 # início automático
+    PowerMonitorService.exe install --host 0.0.0.0  # acessível na rede
+    PowerMonitorService.exe install --port 8080 --startup manual
     PowerMonitorService.exe start
+    PowerMonitorService.exe status
     PowerMonitorService.exe stop
     PowerMonitorService.exe remove
-    PowerMonitorService.exe debug                      # primeiro plano (Ctrl+C)
+    PowerMonitorService.exe debug                   # primeiro plano (Ctrl+C)
 
 Host e porta ficam em `data/config.json`, na chave `web`; as variáveis de
 ambiente `POWERMONITOR_HOST` e `POWERMONITOR_PORT` têm precedência. Sem nada
 disso o serviço escuta em `127.0.0.1:9090`, ou seja, só nesta máquina.
+
+Detalhe do pywin32 que já mordeu: `HandleCommandLine` usa `getopt` sem modo GNU,
+então as opções (`--startup`, `--wait`) precisam vir **antes** do comando —
+`service_windows.py --startup auto install`, não `install --startup auto`.
+Este módulo já monta a linha nessa ordem.
 """
 
 from __future__ import annotations
 
 import argparse
+import ctypes
 import logging
 import logging.handlers
 import os
 import sys
-import time
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 if PROJECT_ROOT not in sys.path:
@@ -39,7 +45,9 @@ SERVICE_DISPLAY_NAME = 'PowerMonitor Pro'
 SERVICE_DESCRIPTION = ('Dashboard de consumo eletrico do PC: serve o dashboard e a '
                        'API HTTP em http://127.0.0.1:9090 '
                        '(host e porta em data/config.json).')
-SERVICE_COMMANDS = ('install', 'start', 'stop', 'restart', 'remove', 'debug')
+SERVICE_COMMANDS = ('install', 'start', 'stop', 'restart', 'remove', 'debug', 'status')
+ADMIN_COMMANDS = ('install', 'start', 'stop', 'restart', 'remove')
+START_TIMEOUT_SECONDS = 15
 
 try:  # pywin32 só existe no Windows
     import servicemanager
@@ -48,8 +56,16 @@ try:  # pywin32 só existe no Windows
     import win32serviceutil
 
     HAS_PYWIN32 = True
-except ImportError:  # pragma: no cover - o caminho sem pywin32 só roda fora do Windows
+except ImportError:  # prazo: o caminho sem pywin32 só roda fora do Windows
     HAS_PYWIN32 = False
+
+
+def is_admin():
+    """True quando o processo está elevado (UAC)."""
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except (AttributeError, OSError):
+        return False
 
 
 def web_settings():
@@ -143,40 +159,79 @@ if HAS_PYWIN32:
                 servicemanager.LogInfoMsg(f'{SERVICE_NAME}: encerrado')
 
 
+def dispatch_as_service():
+    """Executado pelo SCM quando o .exe congelado é chamado sem argumentos.
+
+    Sem isso o processo apenas imprime o uso e termina, e o Windows reporta
+    "o serviço iniciou e parou" mesmo com o serviço instalado corretamente.
+    """
+    servicemanager.Initialize()
+    servicemanager.PrepareToHostSingle(PowerMonitorWindowsService)
+    servicemanager.StartServiceCtrlDispatcher()
+
+
 def _usage():
     return (
         f'{SERVICE_DISPLAY_NAME} - serviço do Windows\n\n'
-        '  install [--host H] [--port P] [--startup auto|demand|disabled]\n'
-        '  start | stop | restart | remove | debug\n\n'
+        '  install [--host H] [--port P] [--startup auto|manual|disabled]\n'
+        '  start | stop | restart | remove | debug | status\n\n'
         'Exemplos:\n'
         '  PowerMonitorService.exe install\n'
         '  PowerMonitorService.exe install --host 0.0.0.0 --port 8080\n'
-        '  PowerMonitorService.exe start\n\n'
+        '  PowerMonitorService.exe status\n\n'
+        'install/start/stop/remove exigem um prompt como Administrador.\n'
         'Opcional: POWERMONITOR_HOST / POWERMONITOR_PORT no ambiente do serviço\n'
         'têm precedência sobre data/config.json.'
     )
 
 
-def _run(command_arguments):
-    """Delega para o pywin32 (install/start/stop/remove/debug)."""
+def _admin_hint():
+    return ('\n[ERRO] Esta ação precisa de Administrador.\n'
+            '       Abra o Terminal/PowerShell como Administrador e repita o comando,\n'
+            '       ou clique com o botão direito em instalar.bat → "Executar como administrador".')
+
+
+def _service_status():
+    """Mostra se o serviço existe e em que estado está (não exige admin)."""
     try:
-        win32serviceutil.HandleCommandLine(
-            PowerMonitorWindowsService, argv=[sys.argv[0]] + list(command_arguments))
-    except SystemExit as exc:  # o pywin32 termina com SystemExit
-        code = exc.code
-        if code is None:
-            return 0
-        return code if isinstance(code, int) else 1
+        state = win32serviceutil.QueryServiceStatus(SERVICE_NAME)[1]
+    except Exception as exc:  # serviço inexistente ou sem acesso
+        print(f'{SERVICE_NAME}: não instalado ou inacessível ({exc})')
+        return 1
+    states = {
+        win32service.SERVICE_RUNNING: 'em execução',
+        win32service.SERVICE_STOPPED: 'parado',
+        win32service.SERVICE_PAUSED: 'pausado',
+        win32service.SERVICE_START_PENDING: 'iniciando',
+        win32service.SERVICE_STOP_PENDING: 'parando',
+    }
+    print(f'{SERVICE_NAME}: {states.get(state, f"estado {state}")}')
     return 0
+
+
+def _run(command_arguments):
+    """Delega ao pywin32 e devolve o código de erro dele.
+
+    O pywin32 lê opções com `getopt` sem modo GNU, então os argumentos passados
+    aqui precisam ter as opções ANTES do comando.
+    """
+    argv = [sys.argv[0]] + list(command_arguments)
+    try:
+        code = win32serviceutil.HandleCommandLine(
+            PowerMonitorWindowsService, argv=argv)
+    except SystemExit as exc:  # usage() e afins terminam com SystemExit
+        exit_code = exc.code
+        if exit_code is None:
+            return 0
+        return exit_code if isinstance(exit_code, int) else 1
+    except Exception as exc:  # pywintypes.error, OSError...
+        print(f'[ERRO] {exc}')
+        return 1
+    return code or 0
 
 
 def main(argv=None):
     arguments = list(sys.argv[1:] if argv is None else argv)
-    if not arguments or arguments[0] in ('-h', '--help'):
-        print(_usage())
-        return 0 if arguments else 1
-
-    action, rest = arguments[0], arguments[1:]
 
     if not HAS_PYWIN32:
         print('[ERRO] Este serviço só funciona no Windows e precisa do pywin32.\n'
@@ -184,18 +239,52 @@ def main(argv=None):
               '       Fora dele, use: python main.py --web')
         return 1
 
+    if not arguments:
+        # Sem argumentos pode ser o SCM iniciando o executável congelado.
+        if getattr(sys, 'frozen', False):
+            try:
+                dispatch_as_service()
+                return 0
+            except Exception as exc:
+                print(f'[ERRO] Falha ao iniciar como serviço: {exc}')
+                print('       Este executável é um serviço; instale com "install".\n')
+        print(_usage())
+        return 1
+
+    action, rest = arguments[0], arguments[1:]
+
+    if action in ('-h', '--help', 'help'):
+        print(_usage())
+        return 0
+
     if action == 'install':
         parser = argparse.ArgumentParser(prog=f'{SERVICE_NAME} install')
         parser.add_argument('--host', help='interface de escuta (padrão: 127.0.0.1)')
         parser.add_argument('--port', type=int, help='porta (padrão: 9090)')
         parser.add_argument('--startup', default='auto',
-                            choices=('auto', 'demand', 'disabled'),
+                            choices=('auto', 'manual', 'disabled'),
                             help='tipo de inicialização no Windows (padrão: auto)')
         options = parser.parse_args(rest)
+        if not is_admin():
+            print(_admin_hint())
+            return 1
         store_web_settings(options.host, options.port)
-        return _run(['install', '--startup', options.startup])
+        # opções antes do comando: exigência do getopt usado pelo pywin32
+        return _run(['--startup', options.startup, 'install'])
+
+    if action == 'start':
+        if not is_admin():
+            print(_admin_hint())
+            return 1
+        return _run(['--wait', str(START_TIMEOUT_SECONDS), 'start'])
+
+    if action == 'status':
+        return _service_status()
 
     if action in SERVICE_COMMANDS:
+        if action in ADMIN_COMMANDS and not is_admin():
+            print(_admin_hint())
+            return 1
         return _run([action])
 
     print(f'Comando desconhecido: {action}\n')

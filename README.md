@@ -95,12 +95,15 @@ PowerMonitorService.exe stop
 PowerMonitorService.exe remove     :: desinstala
 ```
 
-`install`, `start`, `stop` e `remove` precisam de um prompt **como Administrador**. Sem gerar o `.exe`, dá para instalar direto do código:
+`install`, `start`, `stop`, `restart` e `remove` precisam de um prompt **como Administrador** — sem ele o Windows responde `Access is denied`. O instalador portátil detecta isso e reabre sozinho elevado pelo UAC. `status` e `debug` funcionam sem elevação. Sem gerar o `.exe`, dá para instalar direto do código:
 
 ```bat
 python service_windows.py install
+python service_windows.py status   :: instalado? em execução?
 python service_windows.py debug    :: primeiro plano, útil para ver o erro no console
 ```
+
+Se o serviço não subir, o motivo fica em `data\logs\service.log` e no Visualizador de Eventos (origem `PowerMonitorService`).
 
 Host e porta do serviço vêm de `data/config.json` (`"web": {"host": "0.0.0.0", "port": 8080}`), graváveis no próprio comando: `PowerMonitorService.exe install --host 0.0.0.0 --port 8080`. As variáveis `POWERMONITOR_HOST` e `POWERMONITOR_PORT` têm precedência. O padrão é `127.0.0.1:9090`, válido só nesta máquina — a API não tem autenticação. Logs em `data/logs/service.log`, ao lado do executável.
 

@@ -1,0 +1,177 @@
+"""
+Testes do serviço do Windows sem pywin32.
+
+O pywin32 só existe no Windows, então aqui os módulos `win32*` são substituídos
+por stubs. O que interessa testar é o contrato com o pywin32:
+
+- `HandleCommandLine` usa getopt sem modo GNU, então opções precisam vir ANTES
+  do comando (`--startup auto install`); passar `install --startup auto` faz o
+  pywin32 imprimir o uso e sair sem instalar nada — foi o bug do instalador;
+- código de erro do pywin32 tem que chegar ao chamador (o .bat decide por ele);
+- instalar/remover/iniciar exige Administrador, com mensagem clara;
+- executável congelado iniciado pelo SCM (sem argumentos) despacha o serviço.
+"""
+
+import importlib.util
+import os
+import sys
+import types
+import unittest
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+SERVICE_FILE = PROJECT_ROOT / 'service_windows.py'
+
+
+class FakeFramework:
+    def __init__(self, args=None):
+        self.args = args
+
+
+def make_stubs(handler):
+    """Cria os módulos win32* falsos e devolve o registro de chamadas."""
+    calls = {'argv': [], 'dispatch': []}
+
+    win32service = types.ModuleType('win32service')
+    win32service.SERVICE_STOPPED = 1
+    win32service.SERVICE_START_PENDING = 2
+    win32service.SERVICE_STOP_PENDING = 3
+    win32service.SERVICE_RUNNING = 4
+    win32service.SERVICE_PAUSED = 7
+
+    win32event = types.ModuleType('win32event')
+    win32event.WAIT_OBJECT_0 = 0
+    win32event.CreateEvent = lambda *args, **kwargs: object()
+    win32event.SetEvent = lambda event: None
+    win32event.WaitForSingleObject = lambda event, timeout: 0
+
+    servicemanager = types.ModuleType('servicemanager')
+    servicemanager.LogInfoMsg = lambda message: None
+    servicemanager.LogErrorMsg = lambda message: None
+    servicemanager.Initialize = lambda: calls['dispatch'].append('Initialize')
+    servicemanager.PrepareToHostSingle = lambda cls: calls['dispatch'].append('PrepareToHostSingle')
+    servicemanager.StartServiceCtrlDispatcher = lambda: calls['dispatch'].append('StartServiceCtrlDispatcher')
+
+    win32serviceutil = types.ModuleType('win32serviceutil')
+    win32serviceutil.ServiceFramework = FakeFramework
+    win32serviceutil.QueryServiceStatus = lambda name: (0, 4)
+
+    def fake_handle(cls, serviceClassString=None, argv=None, **kwargs):
+        calls['argv'].append(list(argv or []))
+        return handler()
+
+    win32serviceutil.HandleCommandLine = fake_handle
+
+    return {
+        'calls': calls,
+        'modules': {
+            'win32service': win32service,
+            'win32event': win32event,
+            'servicemanager': servicemanager,
+            'win32serviceutil': win32serviceutil,
+        },
+    }
+
+
+class ServiceWindowsTests(unittest.TestCase):
+    def load_service(self, handler=lambda: 0):
+        """Importa service_windows.py com stubs de pywin32."""
+        stubs = make_stubs(handler)
+        replaced = {}
+        for name, module in stubs['modules'].items():
+            replaced[name] = sys.modules.get(name)
+            sys.modules[name] = module
+        self.addCleanup(self._restore, replaced)
+
+        spec = importlib.util.spec_from_file_location('service_windows_under_test', SERVICE_FILE)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertTrue(module.HAS_PYWIN32)
+        return module, stubs['calls']
+
+    @staticmethod
+    def _restore(replaced):
+        for name, original in replaced.items():
+            if original is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = original
+
+    def test_install_manda_opcoes_antes_do_comando(self):
+        module, calls = self.load_service()
+        module.is_admin = lambda: True
+        module.store_web_settings = lambda host, port: calls.setdefault('config', []).append((host, port))
+
+        self.assertEqual(module.main(['install', '--host', '0.0.0.0', '--port', '8080']), 0)
+
+        argv = calls['argv'][0]
+        self.assertEqual(argv[0], sys.argv[0])
+        self.assertEqual(argv[1:], ['--startup', 'auto', 'install'])
+        self.assertEqual(calls['config'], [('0.0.0.0', 8080)])
+
+    def test_start_espera_o_servico_ficar_pronto(self):
+        module, calls = self.load_service()
+        module.is_admin = lambda: True
+
+        module.main(['start'])
+
+        self.assertEqual(calls['argv'][0][1:], ['--wait', '15', 'start'])
+
+    def test_sem_admin_nao_chama_o_pywin32(self):
+        module, calls = self.load_service()
+        module.is_admin = lambda: False
+
+        self.assertEqual(module.main(['install']), 1)
+        self.assertEqual(calls['argv'], [])
+
+    def test_codigo_de_erro_do_pywin32_chega_ao_chamador(self):
+        module, _ = self.load_service(handler=lambda: 5)
+        module.is_admin = lambda: True
+
+        self.assertEqual(module.main(['stop']), 5)
+
+    def test_system_exit_do_pywin32_vira_codigo(self):
+        def handler():
+            raise SystemExit(2)
+
+        module, _ = self.load_service(handler=handler)
+        module.is_admin = lambda: True
+
+        self.assertEqual(module.main(['remove']), 2)
+
+    def test_status_nao_exige_admin(self):
+        module, calls = self.load_service()
+        module.is_admin = lambda: False
+
+        self.assertEqual(module.main(['status']), 0)
+        self.assertEqual(calls['argv'], [])
+
+    def test_comando_desconhecido_falha(self):
+        module, calls = self.load_service()
+
+        self.assertEqual(module.main(['foo']), 1)
+        self.assertEqual(calls['argv'], [])
+
+    def test_congelado_sem_argumentos_despacha_o_servico(self):
+        module, calls = self.load_service()
+        sys.frozen = True
+        self.addCleanup(sys.__dict__.pop, 'frozen', None)
+
+        self.assertEqual(module.main([]), 0)
+        self.assertEqual(calls['dispatch'],
+                         ['Initialize', 'PrepareToHostSingle', 'StartServiceCtrlDispatcher'])
+
+    def test_porta_do_ambiente_tem_precedencia(self):
+        module, _ = self.load_service()
+        os.environ['POWERMONITOR_PORT'] = '8123'
+        self.addCleanup(os.environ.pop, 'POWERMONITOR_PORT', None)
+
+        host, port, verbose = module.web_settings()
+
+        self.assertEqual(port, 8123)
+        self.assertEqual(host, '127.0.0.1')
+        self.assertFalse(verbose)
+
+
+if __name__ == '__main__':
+    unittest.main()

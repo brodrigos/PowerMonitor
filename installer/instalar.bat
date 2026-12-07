@@ -4,10 +4,15 @@ title PowerMonitor Pro - instalador
 
 rem Instalador portátil (não precisa compilar nada): copia o projeto para
 rem %LOCALAPPDATA%\PowerMonitor, instala as dependências e, se pedido, registra
-rem o dashboard como serviço do Windows. Requer Python 3.9+ no PATH.
+rem o dashboard como serviço do Windows (o que exige Administrador).
+rem Requer Python 3.9+ no PATH.
 
 set "DESTINO=%LOCALAPPDATA%\PowerMonitor"
 set "ORIGEM=%~dp0"
+set "ERRO=0"
+
+rem Segunda passada: relançado elevado (UAC) só para instalar o serviço.
+if /i "%~1"=="/servico" set "AUTO_SERVICO=1"
 
 echo ============================================
 echo  PowerMonitor Pro - instalacao
@@ -35,15 +40,47 @@ echo Instalando dependencias, pode levar alguns minutos ...
 python -m pip install --quiet --disable-pip-version-check -r "%DESTINO%\requirements-windows.txt"
 if errorlevel 1 goto erro_pip
 
+if defined AUTO_SERVICO goto instalar_servico
+
 echo.
 set "RESPOSTA="
 set /p RESPOSTA=Instalar o dashboard como servico do Windows [s/N]? 
-if /i "%RESPOSTA%"=="s" (
-    python "%DESTINO%\service_windows.py" install
-    python "%DESTINO%\service_windows.py" start
-    echo Servico instalado: http://127.0.0.1:9090
-)
+if /i "%RESPOSTA%"=="s" goto servico
+goto atalho
 
+:servico
+rem Dois testes: "net session" falha em algumas versoes; "fltmc" so falha sem admin.
+net session >nul 2>&1
+if not errorlevel 1 goto instalar_servico
+fltmc >nul 2>&1
+if not errorlevel 1 goto instalar_servico
+goto elevar
+
+:elevar
+echo.
+echo O servico do Windows so pode ser instalado com privilegios de Administrador.
+echo Vou reabrir este instalador pedindo a elevacao (janela do UAC)...
+powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -ArgumentList '/servico' -Verb RunAs"
+echo Se a janela nao apareceu, clique com o botao direito neste arquivo e escolha
+echo "Executar como administrador".
+pause
+exit /b 0
+
+:instalar_servico
+echo.
+echo Instalando o servico ...
+python "%DESTINO%\service_windows.py" install
+if errorlevel 1 goto erro_servico
+
+echo Iniciando o servico ...
+python "%DESTINO%\service_windows.py" start
+if errorlevel 1 goto erro_servico
+
+python "%DESTINO%\service_windows.py" status
+echo Dashboard: http://127.0.0.1:9090
+goto atalho
+
+:atalho
 echo.
 echo Criando atalho no Menu Iniciar ...
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$w=New-Object -ComObject WScript.Shell; $s=$w.CreateShortcut([Environment]::GetFolderPath('Programs')+'\PowerMonitor.lnk'); $s.TargetPath='pythonw.exe'; $s.Arguments='\"%DESTINO%\main.py\"'; $s.WorkingDirectory='%DESTINO%'; $s.Save()"
@@ -56,6 +93,19 @@ echo   Desinstalar: "%DESTINO%\desinstalar.bat"
 echo.
 pause
 exit /b 0
+
+:erro_servico
+echo.
+echo [ERRO] O servico nao foi instalado ou nao iniciou.
+echo        O app esta instalado e a interface funciona; so o servico falhou.
+echo        Para ver o motivo:
+echo          python "%DESTINO%\service_windows.py" install
+echo          python "%DESTINO%\service_windows.py" start
+echo          type "%DESTINO%\data\logs\service.log"
+echo        (rode esses comandos num prompt como Administrador)
+echo.
+pause
+exit /b 1
 
 :erro_zip
 echo [ERRO] O projeto nao esta nesta pasta.
