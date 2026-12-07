@@ -399,8 +399,11 @@
                 const sources = stats.sources || {};
                 document.getElementById('modelLine').textContent =
                     'CPU: ' + (sources.cpu || '?') + ' · GPU: ' + (sources.gpu || '?') +
+                    ' · temp: ' + (sources.temp || '?') +
                     ' · precisão ' + (stats.accuracy || 'baixa') +
                     ' · média ' + num(stats.avg_power_watts) + ' W';
+                document.getElementById('cardTempSub').textContent =
+                    stats.cpu_temp === null || stats.cpu_temp === undefined ? 'sem leitura' : 'CPU';
 
                 const lastRec = history[history.length - 1];
                 if (lastRec) {

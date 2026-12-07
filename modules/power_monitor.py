@@ -30,6 +30,7 @@ from modules.alert_system import AlertSystem
 from modules.paths import data_file
 from modules.power_model import PowerModel, guess_gpu_tdp
 from modules.sensors import SensorHub
+from modules.temperature import CpuTemperature
 
 @contextlib.contextmanager
 def _file_lock(path):
@@ -267,6 +268,7 @@ class PowerMonitor:
         self.last_error = None
 
         self.sensor = SensorHub()
+        self.temperature = CpuTemperature()
         self.profile = build_profile(self.config.get('profile'), self.sensor)
         self.model = PowerModel(self.profile, self.config.get('calibration'))
         self.alert_system = (AlertSystem(self.config.get('alerts'))
@@ -373,24 +375,9 @@ class PowerMonitor:
         return psutil.cpu_percent(interval=None)
 
     def _cpu_temperature(self):
-        try:
-            temperatures = psutil.sensors_temperatures()
-        except Exception:
-            return None
-        if not temperatures:
-            return None
-        for key in ('coretemp', 'k10temp', 'zenpower', 'cpu_thermal', 'acpitz'):
-            entries = temperatures.get(key)
-            if not entries:
-                continue
-            by_label = [e.current for e in entries if e.current is not None]
-            if by_label:
-                return round(max(by_label), 1)
-        for entries in temperatures.values():
-            for entry in entries or []:
-                if entry.current:
-                    return round(float(entry.current), 1)
-        return None
+        # `psutil.sensors_temperatures()` não existe no Windows; quem resolve
+        # os dois sistemas é o `CpuTemperature` (WMI no Windows).
+        return self.temperature.read()
 
     def _disk_io_rate(self):
         try:
@@ -644,6 +631,8 @@ class PowerMonitor:
             history = list(self.history)
             energy_kwh = self.energy_kwh
 
+        sources = self.sensor.status()
+        sources['temp'] = self.temperature.source or 'nenhuma'
         stats = {
             'total_samples': len(history),
             'session_start': self.start_time.isoformat(timespec='seconds'),
@@ -660,7 +649,7 @@ class PowerMonitor:
             'avg_ram_percent': 0.0,
             'total_energy_kwh': round(energy_kwh, 6),
             'accuracy': 'baixa',
-            'sources': self.sensor.status(),
+            'sources': sources,
             'last_timestamp': None,
             'sample_interval': self.config['sample_interval'],
         }
@@ -706,6 +695,7 @@ class PowerMonitor:
             'notes': self.profile.get('notes', []),
             'calibration': dict(self.model.calibration),
             'sources': self.sensor.status(),
+            'temperature': self.temperature.status(probe=True),
             'psu_efficiency_at_50': self.model.profile['psu'],
             'last_error': self.last_error,
         }

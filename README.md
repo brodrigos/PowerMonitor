@@ -109,6 +109,20 @@ O desinstalador remove o serviço e o programa, mas **preserva `data\`** (histó
 
 Host e porta do serviço vêm de `data/config.json` (`"web": {"host": "0.0.0.0", "port": 8080}`), graváveis no próprio comando: `PowerMonitorService.exe install --host 0.0.0.0 --port 8080`. As variáveis `POWERMONITOR_HOST` e `POWERMONITOR_PORT` têm precedência. O padrão é `127.0.0.1:9090`, válido só nesta máquina — a API não tem autenticação. Logs em `data/logs/service.log` (no instalador `.exe`, `{app}\data\logs\service.log`).
 
+### Temperatura da CPU
+
+A temperatura aparece no cartão **Temperatura**, na tabela do histórico e na API (`cpu_temp`). A fonte depende do sistema:
+
+| Sistema | Fonte | Observação |
+|---|---|---|
+| Linux/macOS | `psutil.sensors_temperatures()` (`coretemp`, `k10temp`, `zenpower`, ...) | depende de o driver do kernel expor os sensores |
+| Windows com monitor de hardware aberto | LibreHardwareMonitor/OpenHardwareMonitor via WMI (`root\LibreHardwareMonitor`) | é a temperatura real do pacote da CPU |
+| Windows sem ele | `MSAcpi_ThermalZoneTemperature` (`root\WMI`), consultado por PowerShell/CIM | existe por padrão, mas em muitas placas é a zona térmica do gabinete, não o die da CPU |
+
+O `psutil` não implementa `sensors_temperatures()` no Windows (só Linux, macOS e FreeBSD): a versão anterior caía no `except` e gravava `cpu_temp: null` em todas as amostras. Para a leitura exata do processador no Windows, abra o [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) como administrador — o app detecta o WMI dele sozinho, sem configuração. Sem nenhuma fonte, o dashboard mostra `N/A` em vez de inventar um número.
+
+Para conferir qual fonte está em uso: `python main.py --once` mostra `cpu_temp` e `cpu_temp_fonte`; `GET /api/info` traz o mesmo diagnóstico em `temperature`.
+
 ### Instalador
 
 O release traz um **instalador portátil**: extraia o ZIP com o botão direito → *Extrair Tudo* e rode o `instalar.bat` da pasta extraída (executá-lo de dentro do ZIP não funciona, porque o Windows extrai só o script para uma pasta temporária — o instalador detecta isso e avisa). Ao escolher instalar o serviço, o script se reabre elevado pelo UAC e só anuncia sucesso depois de `status` confirmar que o serviço está em execução. Ele copia o app para `%LOCALAPPDATA%\PowerMonitor`, instala as dependências, pergunta se quer registrar o dashboard como serviço do Windows e cria o atalho no Menu Iniciar. Requer Python 3.9+ no PATH; `desinstalar.bat` remove o serviço, a pasta e o atalho.
@@ -149,6 +163,7 @@ PowerMonitor/
 ├── modules/
 │   ├── power_model.py       # modelo físico, eficiência da fonte, calibração
 │   ├── sensors.py           # RAPL, NVML/nvidia-smi, hwmon AMD
+│   ├── temperature.py       # temperatura da CPU (psutil ou WMI no Windows)
 │   ├── power_monitor.py     # coleta, energia (kWh), histórico, perfil detectado
 │   ├── alert_system.py      # limites de potência/temperatura/CPU/RAM
 │   ├── data_exporter.py     # CSV, JSON, Excel, relatório em texto
@@ -163,6 +178,7 @@ PowerMonitor/
 
 - Placa-mãe, RAM e fans usam valores típicos, não sensores (a maioria das placas não expõe esses dados ao SO).
 - Em Windows não há RAPL: a potência da CPU é modelada pelo TDP. GPUs NVIDIA continuam medidas via NVML.
+- A temperatura no Windows vem do LibreHardwareMonitor (quando aberto) ou do ACPI; a zona ACPI pode representar a placa-mãe e não o die da CPU, e algumas máquinas não a expõem.
 - Perdas de VRM, RGB, USB e watercooler customizado entram como `peripherals_watts` (Configurações).
 - Em notebook com bateria, a potência é calculada sem perdas de fonte e sem perdas de carga da bateria.
 - Buracos de coleta (app fechado, suspensão) não geram energia — o kWh acumulado é a soma das amostras reais.

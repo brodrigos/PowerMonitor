@@ -29,6 +29,14 @@ jobs:
       - name: Testes
         run: python -m unittest discover -s tests -v
 
+      - name: Diagnóstico de temperatura (Windows)
+        # Mostra no log por que a temperatura aparece (ou não) nesta máquina:
+        # psutil não tem sensors_temperatures no Windows, a leitura é por WMI.
+        shell: pwsh
+        run: |
+          python -c "import platform, psutil; print('sistema:', platform.system()); print('psutil.sensors_temperatures existe:', hasattr(psutil, 'sensors_temperatures'))"
+          python -c "from modules.temperature import CpuTemperature; t = CpuTemperature(); print('cpu_temp:', t.read()); print('status:', t.status())"
+
       - name: Executável da interface gráfica
         run: python package.py
 
@@ -104,6 +112,8 @@ jobs:
           }
           if (-not $ok) { throw "a API não respondeu em http://127.0.0.1:9090/api/stats" }
           $response.Content
+          $stats = $response.Content | ConvertFrom-Json
+          "cpu_temp na API: $($stats.cpu_temp) (fonte: $($stats.sources.temp))"
 
           $log = "dist\PowerMonitorService\data\logs\service.log"
           if (-not (Test-Path $log)) { throw "o serviço não escreveu $log" }

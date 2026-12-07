@@ -65,6 +65,7 @@ def run_once():
         'gpu_percent': sample['gpu_power']['gpu_load'],
         'ram_percent': sample['ram_usage']['ram_percent'],
         'cpu_temp': sample['cpu_power']['cpu_temp'],
+        'cpu_temp_fonte': monitor.temperature.status()['source'] or 'nenhuma',
         'cpu_watts': sample['power']['cpu_watts'],
         'gpu_watts': sample['power']['gpu_watts'],
         'platform_watts': sample['power']['platform_watts'],
