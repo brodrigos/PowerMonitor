@@ -71,6 +71,13 @@ exit /b 0
 
 :instalar_servico
 echo.
+rem Refaz o pip agora, ja elevado: num Python instalado para todos os usuarios,
+rem o pip da etapa anterior pode ter gravado no site do USUARIO, e o servico
+rem roda como LocalSystem (que nao enxerga essa pasta).
+echo Conferindo dependencias do servico ...
+python -m pip install --quiet --disable-pip-version-check -r "%DESTINO%\requirements-windows.txt"
+if errorlevel 1 goto erro_pip
+
 echo Instalando o servico ...
 python "%DESTINO%\service_windows.py" install
 if errorlevel 1 goto erro_servico

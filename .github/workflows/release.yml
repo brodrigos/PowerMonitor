@@ -155,3 +155,40 @@ jobs:
           python service_windows.py stop
           python service_windows.py remove
           Get-Content "data\logs\service.log" -ErrorAction SilentlyContinue
+
+      - name: Instalar pelo instalar.bat (fluxo do relato)
+        # O caminho exato que o usuário percorreu: copiar, pip, serviço, atalho.
+        shell: cmd
+        run: |
+          set AUTO_SERVICO=1
+          call installer\instalar.bat
+          if errorlevel 1 exit /b 1
+
+      - name: Confirmar o serviço instalado pelo .bat
+        shell: pwsh
+        run: |
+          $app = Join-Path $env:LOCALAPPDATA 'PowerMonitor'
+          python "$app\service_windows.py" status
+          if ($LASTEXITCODE -ne 0) { throw "o serviço do .bat não está em execução" }
+
+          $ok = $false
+          for ($i = 0; $i -lt 15; $i++) {
+            try {
+              $response = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:9090/api/stats" -TimeoutSec 5
+              if ($response.StatusCode -eq 200) { $ok = $true; break }
+            } catch { }
+            Start-Sleep -Seconds 2
+          }
+          if (-not $ok) { throw "a API não respondeu (instalação pelo .bat)" }
+          $response.Content
+
+          $log = Join-Path $app 'data\logs\service.log'
+          if (-not (Test-Path $log)) { throw "o serviço do .bat não escreveu $log" }
+          Get-Content $log
+
+      - name: Desinstalar pelo desinstalar.bat
+        if: always()
+        shell: cmd
+        run: |
+          call installer\desinstalar.bat
+          if exist "%LOCALAPPDATA%\PowerMonitor" exit /b 1

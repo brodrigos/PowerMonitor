@@ -310,6 +310,10 @@ def main(argv=None):
             print(_admin_hint())
             return 1
         store_web_settings(options.host, options.port)
+        if '\\users\\' in (sys.executable or '').lower():
+            print('[AVISO] O Python em uso fica no perfil do usuário e o serviço roda\n'
+                  '        como LocalSystem. Se ele não iniciar, instale o Python para\n'
+                  '        todos os usuários ou use o instalador .exe.')
         if _service_state() is not None:
             # Atualização: o serviço já aponta para este executável (mesmo
             # caminho), então reinstalar só geraria ERROR_SERVICE_EXISTS.
