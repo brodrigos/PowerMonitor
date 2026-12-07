@@ -534,7 +534,7 @@
                 const totalMonthKwh = monthly.reduce((sum, m) => sum + Number(m.energy_kwh || 0), 0);
                 document.getElementById('monthlyHint').textContent = monthly.length
                     ? 'Total no período: ' + num(totalMonthKwh, 4) + ' kWh em ' + monthly.length +
-                      (monthly.length === 1 ? ' mês' : ' meses') + ' · energia integrada entre amostras'
+                      (monthly.length === 1 ? ' mês' : ' meses') + ' · totais gravados no histórico'
                     : 'Sem dados no período.';
 
                 const monthBody = document.getElementById('monthlyTable');

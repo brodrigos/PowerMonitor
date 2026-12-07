@@ -72,6 +72,126 @@ def _merge_records(mine, disk, max_records):
     return ordered[-max_records:]
 
 
+def _new_month_bucket(key):
+    """Um mês zerado do relatório mensal persistido."""
+    return {
+        'month': key, 'energy_kwh': 0.0, 'samples': 0, 'power_sum': 0.0,
+        'max_power_watts': None, 'min_power_watts': None,
+        'temp_sum': 0.0, 'temp_count': 0, 'seconds': 0.0,
+    }
+
+
+def _month_state(record):
+    """`(datetime, watts)` de um registro, para integrar o próximo intervalo."""
+    if not isinstance(record, dict):
+        return None
+    try:
+        return (datetime.fromisoformat(str(record.get('timestamp'))),
+                float(record.get('total_power_watts') or 0.0))
+    except (TypeError, ValueError):
+        return None
+
+
+def _add_to_monthly(buckets, record, previous, max_gap):
+    """Soma uma amostra aos totais persistidos do mês dela.
+
+    A energia é integrada por trapézio entre amostras consecutivas, com o
+    mesmo limite de lacuna de `_accumulate_energy` (períodos sem coleta não
+    entram na conta), e cada intervalo é contabilizado no mês da amostra mais
+    nova. Devolve o estado `(datetime, watts)` do próximo intervalo.
+
+    `buckets` é o dicionário `{'AAAA-MM': {…}}` gravado junto do histórico: os
+    totais sobrevivem ao descarte das amostras antigas por `max_records`.
+    """
+    state = _month_state(record)
+    if state is None:
+        return previous
+    stamp, watts = state
+    month = stamp.strftime('%Y-%m')
+    bucket = buckets.get(month)
+    if bucket is None:
+        bucket = buckets[month] = _new_month_bucket(month)
+
+    bucket['samples'] = int(bucket.get('samples') or 0) + 1
+    bucket['power_sum'] = float(bucket.get('power_sum') or 0.0) + watts
+    top = bucket.get('max_power_watts')
+    bucket['max_power_watts'] = watts if top is None else max(float(top), watts)
+    bottom = bucket.get('min_power_watts')
+    bucket['min_power_watts'] = watts if bottom is None else min(float(bottom), watts)
+
+    temperature = record.get('cpu_temp')
+    if temperature is not None:
+        try:
+            bucket['temp_sum'] = float(bucket.get('temp_sum') or 0.0) + float(temperature)
+            bucket['temp_count'] = int(bucket.get('temp_count') or 0) + 1
+        except (TypeError, ValueError):
+            pass
+
+    if previous is not None:
+        elapsed = (stamp - previous[0]).total_seconds()
+        if 0 < elapsed <= max_gap:
+            average = (previous[1] + watts) / 2.0
+            bucket['energy_kwh'] = (float(bucket.get('energy_kwh') or 0.0)
+                                    + average * elapsed / 3_600_000.0)
+            bucket['seconds'] = float(bucket.get('seconds') or 0.0) + elapsed
+    return state
+
+
+def _monthly_weight(bucket):
+    """Quão representativo é o total de um mês, no merge entre processos."""
+    return (float(bucket.get('seconds') or 0.0),
+            int(bucket.get('samples') or 0),
+            float(bucket.get('energy_kwh') or 0.0))
+
+
+def _normalize_monthly(payload):
+    """Valida o bloco `monthly` lido do disco (o arquivo pode estar editado)."""
+    buckets = {}
+    if not isinstance(payload, dict):
+        return buckets
+    for key, bucket in payload.items():
+        if not isinstance(bucket, dict):
+            continue
+        month = str(bucket.get('month') or key)
+        if len(month) != 7 or month[4] != '-':
+            continue
+        clean = _new_month_bucket(month)
+        for field in ('energy_kwh', 'power_sum', 'temp_sum', 'seconds'):
+            try:
+                clean[field] = float(bucket.get(field) or 0.0)
+            except (TypeError, ValueError):
+                clean[field] = 0.0
+        for field in ('samples', 'temp_count'):
+            try:
+                clean[field] = max(0, int(bucket.get(field) or 0))
+            except (TypeError, ValueError):
+                clean[field] = 0
+        for field in ('max_power_watts', 'min_power_watts'):
+            try:
+                value = bucket.get(field)
+                clean[field] = None if value is None else float(value)
+            except (TypeError, ValueError):
+                clean[field] = None
+        buckets[month] = clean
+    return buckets
+
+
+def _merge_monthly(mine, disk):
+    """União por mês dos totais de dois processos que gravam o mesmo arquivo.
+
+    Somar não serve (cada processo já integra o mesmo intervalo quando os
+    dois coletam); fica o mês que cobre mais tempo, e não campo a campo, para
+    `power_sum / samples` continuar coerente.
+    """
+    merged = {}
+    for source in (_normalize_monthly(disk), _normalize_monthly(mine)):
+        for month, bucket in source.items():
+            current = merged.get(month)
+            if current is None or _monthly_weight(bucket) > _monthly_weight(current):
+                merged[month] = dict(bucket)
+    return merged
+
+
 DEFAULT_CONFIG = {
     'sample_interval': 3,
     # Ao rodar de um executável, `data/` fica ao lado do .exe
@@ -265,6 +385,12 @@ class PowerMonitor:
         self._last_disk = None
         self._samples_since_save = 0
         self._disk_energy_kwh = None
+        # Totais mensais persistidos com o histórico (gráfico de barras do
+        # dashboard): existem independentemente das amostras retidas.
+        self.monthly = {}
+        self._disk_monthly = {}
+        self._last_month_state = None
+        self._discard_disk = False
         self.last_error = None
 
         self.sensor = SensorHub()
@@ -293,9 +419,11 @@ class PowerMonitor:
             self.last_error = f'Histórico ilegível ({exc}); começando um novo.'
             return
 
+        stored_monthly = None
         if isinstance(payload, dict):
             records = payload.get('records') or []
             self.energy_kwh = float(payload.get('energy_kwh') or 0.0)
+            stored_monthly = payload.get('monthly')
         else:                       # formato antigo: lista pura
             records = payload if isinstance(payload, list) else []
         self.history = [r for r in records if isinstance(r, dict)]
@@ -304,6 +432,20 @@ class PowerMonitor:
             self.history = self.history[-max_records:]
         self._last_record = self.history[-1] if self.history else None
         self._disk_energy_kwh = self.energy_kwh
+
+        if isinstance(stored_monthly, dict) and stored_monthly:
+            # Totais já acumulados: cobrem toda a vida do app, inclusive os
+            # meses cujas amostras `max_records` já descartou.
+            self.monthly = _normalize_monthly(stored_monthly)
+        else:
+            # Arquivo anterior ao `monthly`: reconstrói a partir das amostras
+            # retidas (é o máximo que dá para recuperar sem os totais).
+            self.monthly = {}
+            state = None
+            for record in self.history:
+                state = _add_to_monthly(self.monthly, record, state, self._max_gap())
+        self._last_month_state = _month_state(self._last_record)
+        self._disk_monthly = dict(self.monthly)
 
     def _read_disk_records(self, path):
         """Lê de novo o arquivo no disco; guarda energia e marca para o merge."""
@@ -314,8 +456,10 @@ class PowerMonitor:
             return []
         if isinstance(payload, dict):
             self._disk_energy_kwh = float(payload.get('energy_kwh') or 0.0)
+            self._disk_monthly = _normalize_monthly(payload.get('monthly'))
             records = payload.get('records') or []
         else:
+            self._disk_monthly = {}
             records = payload if isinstance(payload, list) else []
         return [r for r in records if isinstance(r, dict)]
 
@@ -334,16 +478,22 @@ class PowerMonitor:
             with self.lock:
                 records = list(self.history[-max_records:])
                 energy = self.energy_kwh
+                monthly = {month: dict(bucket) for month, bucket in self.monthly.items()}
+                discard = self._discard_disk      # vem de reset_history()
+                self._discard_disk = False
 
             with _file_lock(path):
                 disk = self._read_disk_records(path)
-                if disk:
-                    records = _merge_records(records, disk, max_records)
-                energy = max(energy, self._disk_energy_kwh or 0.0)
+                if not discard:
+                    if disk:
+                        records = _merge_records(records, disk, max_records)
+                    energy = max(energy, self._disk_energy_kwh or 0.0)
+                    monthly = _merge_monthly(monthly, self._disk_monthly)
                 payload = {
-                    'version': 2,
+                    'version': 3,
                     'saved_at': datetime.now().isoformat(timespec='seconds'),
                     'energy_kwh': round(energy, 6),
+                    'monthly': monthly,
                     'records': records,
                 }
                 descriptor, temporary = tempfile.mkstemp(
@@ -362,6 +512,7 @@ class PowerMonitor:
             with self.lock:
                 self.history = records
                 self.energy_kwh = energy
+                self.monthly = monthly
             self._samples_since_save = 0
         except OSError as exc:
             self.last_error = f'Erro ao salvar histórico: {exc}'
@@ -527,6 +678,7 @@ class PowerMonitor:
 
         with self.lock:
             self._accumulate_energy(record)
+            self._register_monthly(record)
             self.history.append(record)
             max_records = int(self.config['max_records'])
             if len(self.history) > max_records:
@@ -561,6 +713,15 @@ class PowerMonitor:
         if 0 < delta_seconds <= max_gap:
             average_watts = (previous['total_power_watts'] + record['total_power_watts']) / 2.0
             self.energy_kwh += average_watts * delta_seconds / 3_600_000.0
+
+    def _max_gap(self):
+        """Lacuna tolerada entre amostras (4 intervalos, no mínimo 10 s)."""
+        return max(10.0, 4.0 * float(self.config['sample_interval']))
+
+    def _register_monthly(self, record):
+        """Soma a amostra aos totais mensais persistidos (`self.monthly`)."""
+        self._last_month_state = _add_to_monthly(
+            self.monthly, record, self._last_month_state, self._max_gap())
 
     # ------------------------------------------------------------------ ciclo
     def start(self):
@@ -615,90 +776,66 @@ class PowerMonitor:
     def get_monthly_summary(self, months=None):
         """Relatório acumulado por mês (gráfico de barras do dashboard web).
 
-        A energia de cada mês é integrada por trapézio entre amostras
-        consecutivas, com o mesmo limite de lacuna de `_accumulate_energy`:
-        períodos sem coleta (app fechado, suspensão) não entram na conta.
-        Cada intervalo é contabilizado no mês da amostra mais nova.
+        Os números vêm de `self.monthly`, somado a cada amostra em
+        `_register_monthly` e gravado em `energy_kwh`/`monthly` do arquivo de
+        histórico — por isso cobrem toda a vida do app, mesmo que `max_records`
+        já tenha descartado as amostras daqueles meses.
+
+        A energia é integrada por trapézio entre amostras consecutivas, com o
+        mesmo limite de lacuna de `_accumulate_energy`: períodos sem coleta
+        (app fechado, suspensão) não entram na conta. Cada intervalo é
+        contabilizado no mês da amostra mais nova.
 
         `months` limita aos N meses mais recentes (None = todos).
         """
         with self.lock:
-            history = [record for record in self.history if isinstance(record, dict)]
-        max_gap = max(10.0, 4.0 * float(self.config.get('sample_interval') or 3))
-
-        buckets = {}
-        previous = None
-        for record in history:
-            try:
-                stamp = datetime.fromisoformat(str(record.get('timestamp')))
-            except (TypeError, ValueError):
-                continue
-            try:
-                watts = float(record.get('total_power_watts'))
-            except (TypeError, ValueError):
-                watts = 0.0
-
-            key = stamp.strftime('%Y-%m')
-            bucket = buckets.get(key)
-            if bucket is None:
-                bucket = buckets[key] = {
-                    'month': key, 'energy_kwh': 0.0, 'samples': 0,
-                    'power_sum': 0.0, 'max_power_watts': watts,
-                    'min_power_watts': watts, 'temp_sum': 0.0,
-                    'temp_count': 0, 'seconds': 0.0,
-                }
-            bucket['samples'] += 1
-            bucket['power_sum'] += watts
-            bucket['max_power_watts'] = max(bucket['max_power_watts'], watts)
-            bucket['min_power_watts'] = min(bucket['min_power_watts'], watts)
-
-            temperature = record.get('cpu_temp')
-            if temperature is not None:
-                try:
-                    bucket['temp_sum'] += float(temperature)
-                    bucket['temp_count'] += 1
-                except (TypeError, ValueError):
-                    pass
-
-            if previous is not None:
-                elapsed = (stamp - previous[0]).total_seconds()
-                if 0 < elapsed <= max_gap:
-                    average = (previous[1] + watts) / 2.0
-                    bucket['energy_kwh'] += average * elapsed / 3_600_000.0
-                    bucket['seconds'] += elapsed
-            previous = (stamp, watts)
+            buckets = {month: dict(bucket) for month, bucket in self.monthly.items()}
 
         summary = []
         for key in sorted(buckets):
             bucket = buckets[key]
-            samples = bucket['samples'] or 1
+            samples = int(bucket.get('samples') or 0) or 1
+            temp_count = int(bucket.get('temp_count') or 0)
             summary.append({
-                'month': bucket['month'],
-                'energy_kwh': round(bucket['energy_kwh'], 6),
-                'avg_power_watts': round(bucket['power_sum'] / samples, 2),
-                'max_power_watts': round(bucket['max_power_watts'], 2),
-                'min_power_watts': round(bucket['min_power_watts'], 2),
-                'avg_cpu_temp': (round(bucket['temp_sum'] / bucket['temp_count'], 1)
-                                 if bucket['temp_count'] else None),
-                'samples': bucket['samples'],
-                'hours': round(bucket['seconds'] / 3600.0, 2),
+                'month': key,
+                'energy_kwh': round(float(bucket.get('energy_kwh') or 0.0), 6),
+                'avg_power_watts': round(float(bucket.get('power_sum') or 0.0) / samples, 2),
+                'max_power_watts': round(float(bucket.get('max_power_watts') or 0.0), 2),
+                'min_power_watts': round(float(bucket.get('min_power_watts') or 0.0), 2),
+                'avg_cpu_temp': (round(float(bucket.get('temp_sum') or 0.0) / temp_count, 1)
+                                 if temp_count else None),
+                'samples': int(bucket.get('samples') or 0),
+                'hours': round(float(bucket.get('seconds') or 0.0) / 3600.0, 2),
             })
         if months:
             summary = summary[-int(months):]
         return summary
 
     def reset_history(self):
+        """Zera amostras, energia e totais mensais — no arquivo também."""
         with self.lock:
             self.history = []
             self.energy_kwh = 0.0
+            self.monthly = {}
             self._last_record = None
+            self._last_month_state = None
+            self._discard_disk = True     # o reset vale contra o que está no disco
         self._save_history()
 
     def add_records(self, records):
         """Anexa registros externos (ex.: CSV importado) ao histórico."""
         with self.lock:
-            self.history.extend(r for r in records if isinstance(r, dict))
+            added = [r for r in records if isinstance(r, dict)]
+            self.history.extend(added)
             self.history = self.history[-int(self.config['max_records']):]
+            for record in added:
+                self._register_monthly(record)
+            # A importação é retroativa: o próximo intervalo continua sendo
+            # medido a partir da última amostra viva, como em
+            # `_accumulate_energy` (que usa `_last_record`, não o histórico).
+            live = _month_state(self._last_record)
+            if live is not None:
+                self._last_month_state = live
         self._save_history()
 
     def get_statistics(self):

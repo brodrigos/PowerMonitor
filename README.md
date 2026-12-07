@@ -147,10 +147,12 @@ Os dois arquivos de instalação são gerados automaticamente pelo workflow a ca
 | `GET /` | dashboard (`index.html`) |
 | `GET /api/stats` | estatísticas atuais (potência AC/DC, médias, kWh, precisão, fontes) |
 | `GET /api/history?limit=N` | histórico de amostras |
-| `GET /api/monthly?months=N` | relatório acumulado por mês: kWh, potência média/pico, temperatura média e amostras |
+| `GET /api/monthly?months=N` | relatório acumulado por mês: kWh, potência média/pico, temperatura média e amostras (os totais ficam gravados no arquivo de histórico, então sobrevivem ao descarte das amostras antigas) |
 | `GET /api/processes` | processos com maior uso de CPU |
 | `GET /api/info` | perfil de hardware detectado, notas e calibração |
 | `GET /api/collect` | força uma amostra imediata |
+
+O relatório mensal não é recalculado a partir das amostras retidas: cada coleta soma a energia e as médias no mês correspondente, e esse acumulado é gravado junto do histórico (`monthly` no `consumption_history.json`). Assim o gráfico de barras cobre todos os meses desde a primeira coleta, mesmo que o histórico em memória guarde só as 10.000 amostras mais recentes — quando o app fica parado, os intervalos sem coleta não entram na conta (o mesmo limite de lacuna da integração de energia).
 
 O servidor escuta em `0.0.0.0` por padrão, para ser consultado de outro PC. Ele expõe nomes de processos e dados do sistema **sem autenticação**: use só em rede confiável (a sua casa, o Tailscale) e `--host 127.0.0.1` quando não precisar de acesso remoto. CORS fica desligado a menos que `--allow-cors` seja passado (evita que qualquer site aberto no navegador leia a API local).
 
