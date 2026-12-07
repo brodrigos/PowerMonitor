@@ -16,17 +16,19 @@ jobs:
     # O README promete Python 3.9+, e a coleta mais precisa do projeto
     # (RAPL, hwmon, coretemp) só existe no Linux: aqui os dois pontos são
     # verificados. Não depende dos jobs do Windows, roda em paralelo.
+    #
+    # A imagem do runner (ubuntu-latest) muda com o tempo e já veio sem Python
+    # 3.9 no cache ("The version '3.9' was not found for Ubuntu 26.04"): por
+    # isso a matriz roda dentro das imagens oficiais do Python, que têm a
+    # versão exata e o git necessário para o checkout.
     runs-on: ubuntu-latest
+    container: python:${{ matrix.python }}
     strategy:
       fail-fast: false
       matrix:
         python: ['3.9', '3.12']
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
 
       - name: Dependências
         run: |

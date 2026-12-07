@@ -150,6 +150,23 @@ class HistoryStoreTests(unittest.TestCase):
         self.assertEqual(monitor.get_daily_summary(), [])
         self.assertEqual(monitor.energy_kwh, 0.0)
 
+    def test_banco_nao_fica_aberto_depois_das_operacoes(self):
+        """No Windows, um handle aberto impede apagar/mover a pasta de dados.
+
+        Cada operação abre e fecha a própria conexão: aqui isso é provado
+        removendo o banco (e o -wal/-shm) com o monitor ainda vivo, que é o
+        que falha com `PermissionError: [WinError 32]` se a conexão ficar
+        guardada entre as chamadas.
+        """
+        monitor = self.monitor()
+        monitor.add_records([_record('2026-01-01T00:00:00', 90.0)])
+        monitor.get_daily_summary(1)
+        monitor.store.status()
+
+        for name in os.listdir(self.directory.name):
+            os.remove(os.path.join(self.directory.name, name))
+        self.assertEqual(os.listdir(self.directory.name), [])
+
 
 if __name__ == '__main__':
     unittest.main()

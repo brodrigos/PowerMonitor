@@ -102,7 +102,6 @@ class HistoryStore:
 
     def __init__(self, path):
         self.path = path
-        self._conn = None
         self._lock = threading.RLock()
         self.last_error = None
 
@@ -123,25 +122,35 @@ class HistoryStore:
         connection.execute('PRAGMA user_version=%d' % SCHEMA_VERSION)
         return connection
 
-    def ensure(self):
+    @contextlib.contextmanager
+    def _session(self):
+        """Conexão de uso curto: cada operação abre e fecha a sua.
+
+        Sem handle permanente, no Windows o arquivo do banco fica livre entre
+        uma gravação e outra (um handle aberto impede apagar ou mover a pasta
+        de dados, por exemplo ao desinstalar), e a interface e o serviço não
+        disputam o arquivo enquanto um deles está ocioso.
+        """
         with self._lock:
-            if self._conn is None:
-                self._conn = self._connect()
-            return self
+            connection = self._connect()
+            try:
+                yield connection
+            finally:
+                connection.close()
+
+    def ensure(self):
+        """Cria arquivo e schema se ainda não existirem (e fecha em seguida)."""
+        with self._session():
+            pass
+        return self
 
     def close(self):
-        with self._lock:
-            if self._conn is not None:
-                try:
-                    self._conn.close()
-                finally:
-                    self._conn = None
+        """Compatibilidade: cada operação já fecha a própria conexão."""
+        return None
 
     @contextlib.contextmanager
     def _write(self):
-        with self._lock:
-            self.ensure()
-            connection = self._conn
+        with self._session() as connection:
             connection.execute('BEGIN IMMEDIATE')
             try:
                 yield connection
@@ -167,9 +176,8 @@ class HistoryStore:
                            (key, json.dumps(value)))
 
     def get_meta(self, key, default=None):
-        with self._lock:
-            self.ensure()
-            return self._meta(self._conn, key, default)
+        with self._session() as connection:
+            return self._meta(connection, key, default)
 
     def set_meta(self, key, value):
         with self._write() as connection:
@@ -233,28 +241,25 @@ class HistoryStore:
             (int(max_records),))
 
     def load_samples(self, limit=None):
-        with self._lock:
-            self.ensure()
+        with self._session() as connection:
             if limit:
-                rows = self._conn.execute(
+                rows = connection.execute(
                     'SELECT * FROM (SELECT * FROM samples ORDER BY timestamp DESC LIMIT ?) '
                     'ORDER BY timestamp ASC', (int(limit),)).fetchall()
             else:
-                rows = self._conn.execute(
+                rows = connection.execute(
                     'SELECT * FROM samples ORDER BY timestamp ASC').fetchall()
             return [self._row_to_record(row) for row in rows]
 
     def count_samples(self):
-        with self._lock:
-            self.ensure()
-            return int(self._conn.execute('SELECT COUNT(*) AS total FROM samples')
+        with self._session() as connection:
+            return int(connection.execute('SELECT COUNT(*) AS total FROM samples')
                        .fetchone()['total'])
 
     # ---------------------------------------------------------------- buckets
     def load_buckets(self, kind):
-        with self._lock:
-            self.ensure()
-            rows = self._conn.execute('SELECT * FROM buckets WHERE kind=? ORDER BY key',
+        with self._session() as connection:
+            rows = connection.execute('SELECT * FROM buckets WHERE kind=? ORDER BY key',
                                       (kind,)).fetchall()
             return {row['key']: bucket_from_row(row) for row in rows}
 
@@ -339,8 +344,7 @@ class HistoryStore:
 
     # ------------------------------------------------------------------ estado
     def status(self):
-        with self._lock:
-            self.ensure()
+        with self._session() as connection:
             size = 0
             try:
                 size = os.path.getsize(self.path)
@@ -349,10 +353,13 @@ class HistoryStore:
             return {
                 'engine': 'sqlite',
                 'path': self.path,
-                'schema_version': self._conn.execute('PRAGMA user_version').fetchone()[0],
-                'samples': self.count_samples(),
-                'months': len(self.load_buckets('month')),
-                'days': len(self.load_buckets('day')),
+                'schema_version': connection.execute('PRAGMA user_version').fetchone()[0],
+                'samples': int(connection.execute('SELECT COUNT(*) AS total FROM samples')
+                               .fetchone()['total']),
+                'months': len(connection.execute('SELECT key FROM buckets WHERE kind=?'
+                                                 ' ORDER BY key', ('month',)).fetchall()),
+                'days': len(connection.execute('SELECT key FROM buckets WHERE kind=?'
+                                               ' ORDER BY key', ('day',)).fetchall()),
                 'size_bytes': size,
                 'generated_at': datetime.now().isoformat(timespec='seconds'),
             }
