@@ -8,8 +8,10 @@ Correções em relação à versão anterior:
 - `ThreadingHTTPServer` em vez de `TCPServer` (um cliente lento não bloqueia
   mais a API);
 - sem globais compartilhados: o monitor vive no servidor;
-- bind padrão em 127.0.0.1 (a versão antiga expunha a lista de processos da
-  máquina para a rede inteira sem autenticação) e CORS desligado por padrão;
+- bind padrão em 0.0.0.0, para o dashboard ser consultado de outro PC na
+  mesma rede (ou pelo Tailscale); `--host 127.0.0.1` restringe a esta máquina,
+  porque a API não tem autenticação e expõe os processos do sistema. CORS
+  desligado por padrão;
 - estado e histórico vêm de uma fonte única (`PowerMonitor`), e não de uma
   segunda conta de estatísticas que divergia da primeira.
 """
@@ -20,6 +22,7 @@ import argparse
 import http.server
 import json
 import os
+import socket
 import socketserver
 import sys
 import threading
@@ -33,6 +36,29 @@ if PROJECT_ROOT not in sys.path:
 from modules.config_store import apply_to_monitor, load_config
 from modules.paths import app_dir, resource_dir
 from modules.power_monitor import PowerMonitor
+
+
+def _local_ipv4_addresses():
+    """IPv4 desta máquina na rede local, para mostrar o endereço de acesso."""
+    addresses = []
+    try:
+        hostname = socket.gethostname()
+        for info in socket.getaddrinfo(hostname, None, socket.AF_INET):
+            address = info[4][0]
+            if address not in addresses and not address.startswith('127.'):
+                addresses.append(address)
+    except OSError:
+        pass
+    if not addresses:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.connect(('8.8.8.8', 80))
+                address = probe.getsockname()[0]
+                if address and not address.startswith('127.'):
+                    addresses.append(address)
+        except OSError:
+            pass
+    return addresses
 
 
 class PowerMonitorHandler(http.server.BaseHTTPRequestHandler):
@@ -55,6 +81,13 @@ class PowerMonitorHandler(http.server.BaseHTTPRequestHandler):
             except ValueError:
                 limit = 0
             return self._send_json(self.monitor.get_history(limit or None))
+        if route == '/api/monthly':
+            query = parse_qs(parsed.query)
+            try:
+                months = int((query.get('months') or ['0'])[0])
+            except ValueError:
+                months = 0
+            return self._send_json(self.monitor.get_monthly_summary(months or None))
         if route == '/api/processes':
             return self._send_json(self.monitor.get_process_list(10))
         if route == '/api/info':
@@ -136,7 +169,7 @@ class _ThreadingServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 
 class PowerMonitorServer:
-    def __init__(self, host='127.0.0.1', port=9090, config=None,
+    def __init__(self, host='0.0.0.0', port=9090, config=None,
                  allow_cors=False, verbose=False):
         self.host = host
         self.port = port
@@ -176,11 +209,15 @@ class PowerMonitorServer:
             self._thread.start()
             self._started = True
 
-            display_host = 'localhost' if self.host in ('0.0.0.0', '127.0.0.1', '::') else self.host
+            display_host = 'localhost' if self.host in ('0.0.0.0', '127.0.0.1', '::', '') else self.host
             print(f'PowerMonitor Pro em http://{display_host}:{self.port}')
-            if self.host == '0.0.0.0':
-                print('ATENÇÃO: escutando em todas as interfaces; qualquer máquina da rede '
-                      'pode ler os dados do sistema. Use --host 127.0.0.1 se não precisar disso.')
+            if self.host in ('0.0.0.0', ''):
+                for address in _local_ipv4_addresses():
+                    print(f'  outro PC na mesma rede: http://{address}:{self.port}')
+                print('  Tailscale: use o IP 100.x desta máquina (tailscale ip -4) na mesma porta.')
+                print('ATENÇÃO: o dashboard não tem autenticação; qualquer máquina que alcance '
+                      'esta porta lê os dados do sistema. Use --host 127.0.0.1 para restringir.')
+                print('  Se outro PC não conectar, libere a porta no firewall do Windows (README).')
             return self
 
     def stop(self):
@@ -209,8 +246,9 @@ class PowerMonitorServer:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description='PowerMonitor Pro - servidor web')
-    parser.add_argument('--host', default='127.0.0.1',
-                        help='interface de escuta (padrão: 127.0.0.1; use 0.0.0.0 para acessar de outro PC)')
+    parser.add_argument('--host', default='0.0.0.0',
+                        help='interface de escuta (padrão: 0.0.0.0, aceita outro PC na rede; '
+                             '127.0.0.1 restringe a esta máquina)')
     parser.add_argument('--port', type=int, default=9090, help='porta (padrão: 9090)')
     parser.add_argument('--allow-cors', action='store_true',
                         help='permite qualquer origem ler a API (necessário só para dashboards externos)')

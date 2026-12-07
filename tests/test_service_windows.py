@@ -254,7 +254,7 @@ class ServiceWindowsTests(unittest.TestCase):
         host, port, verbose = module.web_settings()
 
         self.assertEqual(port, 8123)
-        self.assertEqual(host, '127.0.0.1')
+        self.assertEqual(host, '0.0.0.0')
         self.assertFalse(verbose)
 
 

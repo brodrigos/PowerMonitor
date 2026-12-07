@@ -3,8 +3,9 @@ PowerMonitor Pro - Ponto de entrada
 
 Uso:
     python main.py                 # interface gráfica (Tkinter)
-    python main.py --web           # servidor web em http://127.0.0.1:9090
-    python main.py --web --host 0.0.0.0 --port 8080
+    python main.py --web           # dashboard em http://localhost:9090 (aceita a rede)
+    python main.py --web --port 8080            # outra porta
+    python main.py --web --host 127.0.0.1       # só nesta máquina
     python main.py --once          # uma amostra no terminal (diagnóstico)
     python main.py --calibrate     # calibra o modelo com uma medição externa
 
@@ -148,7 +149,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog='powermonitor',
                                      description='PowerMonitor Pro - consumo elétrico estimado')
     parser.add_argument('--web', action='store_true', help='abre o servidor web em vez da interface gráfica')
-    parser.add_argument('--host', default='127.0.0.1', help='interface do servidor web (padrão: 127.0.0.1)')
+    parser.add_argument('--host', default='0.0.0.0',
+                        help='interface do servidor web (padrão: 0.0.0.0, aceita outro PC na rede; '
+                             '127.0.0.1 restringe a esta máquina)')
     parser.add_argument('--port', type=int, default=9090, help='porta do servidor web (padrão: 9090)')
     parser.add_argument('--allow-cors', action='store_true', help='libera CORS para dashboards externos')
     parser.add_argument('--verbose', action='store_true', help='loga as requisições HTTP')

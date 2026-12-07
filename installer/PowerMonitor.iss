@@ -10,7 +10,7 @@
 ;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\PowerMonitor.iss
 
 #define AppName "PowerMonitor Pro"
-#define AppVersion "1.0.12"
+#define AppVersion "1.0.13"
 #define AppPublisher "brodrigos"
 #define AppUrl "https://github.com/brodrigos/PowerMonitor"
 
@@ -37,7 +37,7 @@ UninstallDisplayName={#AppName}
 UninstallDisplayIcon={app}\PowerMonitor.exe
 
 [Tasks]
-Name: "servico"; Description: "Instalar como serviço do Windows (dashboard sempre no ar em http://127.0.0.1:9090)"; GroupDescription: "Serviço:"; Flags: unchecked
+Name: "servico"; Description: "Instalar como serviço do Windows (dashboard sempre no ar em http://localhost:9090 e no IP da máquina)"; GroupDescription: "Serviço:"; Flags: unchecked
 Name: "desktopicon"; Description: "Criar atalho na área de trabalho"; GroupDescription: "Atalhos:"; Flags: unchecked
 
 [Files]

@@ -10,7 +10,7 @@ Dashboard com potência AC, carga de CPU/GPU/RAM, energia da sessão, precisão 
 
 ![Dashboard do PowerMonitor com potência, energia e gráfico em tempo real](screenshots/dashboard.png)
 
-Dashboard web (`python main.py --web`), que serve a mesma leitura no navegador via API HTTP:
+Dashboard web (`python main.py --web`), que serve a mesma leitura no navegador via API HTTP — inclui o gráfico de barras da energia acumulada por mês:
 
 ![Dashboard web do PowerMonitor aberto no navegador](screenshots/dashboard_web.png)
 
@@ -72,8 +72,9 @@ Python 3.9+. `tkinter` vem com o Python (no Linux: `sudo apt install python3-tk`
 
 ```bash
 python main.py                 # interface gráfica (Tkinter)
-python main.py --web           # dashboard em http://127.0.0.1:9090
-python main.py --web --host 0.0.0.0 --port 8080   # acessível na rede
+python main.py --web           # dashboard em http://localhost:9090 (aceita outro PC na rede)
+python main.py --web --port 8080                  # outra porta
+python main.py --web --host 127.0.0.1             # só nesta máquina
 python main.py --once          # uma amostra com o detalhamento do cálculo
 python main.py --calibrate     # calibração guiada
 python test_console.py         # verificação rápida de todo o fluxo
@@ -90,7 +91,7 @@ Pré-requisito no Windows: `pip install -r requirements-windows.txt` (traz o `py
 python package_service.py      :: gera dist\PowerMonitorService\PowerMonitorService.exe
 cd dist\PowerMonitorService
 PowerMonitorService.exe install    :: instala com início automático
-PowerMonitorService.exe start      :: sobe agora em http://127.0.0.1:9090
+PowerMonitorService.exe start      :: sobe agora em http://localhost:9090 (e no IP da máquina)
 PowerMonitorService.exe stop
 PowerMonitorService.exe remove     :: desinstala
 ```
@@ -107,7 +108,7 @@ Se o serviço não subir, o motivo fica em `data\logs\service.log` e no Visualiz
 
 O desinstalador remove o serviço e o programa, mas **preserva `data\`** (histórico e configuração). No instalador `.exe`, a interface e o serviço compartilham a mesma pasta de dados (`{app}\data`, indicada em `{app}\service\data_dir.txt`), então TDP, calibração e histórico configurados na GUI valem também para o serviço. Como os dois podem salvar ao mesmo tempo, o histórico é mesclado por `timestamp` (com lock de arquivo) em vez de um sobrescrever o outro.
 
-Host e porta do serviço vêm de `data/config.json` (`"web": {"host": "0.0.0.0", "port": 8080}`), graváveis no próprio comando: `PowerMonitorService.exe install --host 0.0.0.0 --port 8080`. As variáveis `POWERMONITOR_HOST` e `POWERMONITOR_PORT` têm precedência. O padrão é `127.0.0.1:9090`, válido só nesta máquina — a API não tem autenticação. Logs em `data/logs/service.log` (no instalador `.exe`, `{app}\data\logs\service.log`).
+Host e porta do serviço vêm de `data/config.json` (`"web": {"host": "0.0.0.0", "port": 8080}`), graváveis no próprio comando: `PowerMonitorService.exe install --host 0.0.0.0 --port 8080`. As variáveis `POWERMONITOR_HOST` e `POWERMONITOR_PORT` têm precedência. O padrão é `0.0.0.0:9090`: o dashboard atende a rede local e o Tailscale sem configuração; `--host 127.0.0.1` restringe a esta máquina. A API não tem autenticação. Logs em `data/logs/service.log` (no instalador `.exe`, `{app}\data\logs\service.log`).
 
 ### Temperatura da CPU
 
@@ -146,11 +147,22 @@ Os dois arquivos de instalação são gerados automaticamente pelo workflow a ca
 | `GET /` | dashboard (`index.html`) |
 | `GET /api/stats` | estatísticas atuais (potência AC/DC, médias, kWh, precisão, fontes) |
 | `GET /api/history?limit=N` | histórico de amostras |
+| `GET /api/monthly?months=N` | relatório acumulado por mês: kWh, potência média/pico, temperatura média e amostras |
 | `GET /api/processes` | processos com maior uso de CPU |
 | `GET /api/info` | perfil de hardware detectado, notas e calibração |
 | `GET /api/collect` | força uma amostra imediata |
 
-O servidor escuta em `127.0.0.1` por padrão. Ele expõe nomes de processos e dados do sistema **sem autenticação**: só use `--host 0.0.0.0` em rede confiável. CORS fica desligado a menos que `--allow-cors` seja passado (evita que qualquer site aberto no navegador leia a API local).
+O servidor escuta em `0.0.0.0` por padrão, para ser consultado de outro PC. Ele expõe nomes de processos e dados do sistema **sem autenticação**: use só em rede confiável (a sua casa, o Tailscale) e `--host 127.0.0.1` quando não precisar de acesso remoto. CORS fica desligado a menos que `--allow-cors` seja passado (evita que qualquer site aberto no navegador leia a API local).
+
+### Acessar de outro PC (rede local ou Tailscale)
+
+O dashboard sobe em todas as interfaces e o console mostra o endereço da máquina na rede, por exemplo `outro PC na mesma rede: http://192.168.0.10:9090`. Descubra o IP com `ipconfig` (Windows) ou `ip -4 addr` (Linux) e abra `http://IP:9090` no outro PC. Pelo Tailscale, use o IP `100.x` (`tailscale ip -4`) ou o nome MagicDNS, com os dois aparelhos na mesma tailnet.
+
+Se o outro PC não conectar:
+
+- no Windows, libere a porta no firewall (prompt como Administrador): `netsh advfirewall firewall add rule name="PowerMonitor 9090" dir=in action=allow protocol=TCP localport=9090`;
+- confirme que o app está no ar no PC servidor (`http://localhost:9090` nele mesmo) e que ninguém mais usa a porta (`netstat -ano | findstr :9090`);
+- no Tailscale, confira `tailscale status` e se o acesso pela rede local está liberado nas configurações da tailnet (Shields Up bloqueia).
 
 ## Estrutura
 

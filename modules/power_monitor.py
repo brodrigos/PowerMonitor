@@ -612,6 +612,81 @@ class PowerMonitor:
                 return list(self.history[-int(limit):])
             return list(self.history)
 
+    def get_monthly_summary(self, months=None):
+        """Relatório acumulado por mês (gráfico de barras do dashboard web).
+
+        A energia de cada mês é integrada por trapézio entre amostras
+        consecutivas, com o mesmo limite de lacuna de `_accumulate_energy`:
+        períodos sem coleta (app fechado, suspensão) não entram na conta.
+        Cada intervalo é contabilizado no mês da amostra mais nova.
+
+        `months` limita aos N meses mais recentes (None = todos).
+        """
+        with self.lock:
+            history = [record for record in self.history if isinstance(record, dict)]
+        max_gap = max(10.0, 4.0 * float(self.config.get('sample_interval') or 3))
+
+        buckets = {}
+        previous = None
+        for record in history:
+            try:
+                stamp = datetime.fromisoformat(str(record.get('timestamp')))
+            except (TypeError, ValueError):
+                continue
+            try:
+                watts = float(record.get('total_power_watts'))
+            except (TypeError, ValueError):
+                watts = 0.0
+
+            key = stamp.strftime('%Y-%m')
+            bucket = buckets.get(key)
+            if bucket is None:
+                bucket = buckets[key] = {
+                    'month': key, 'energy_kwh': 0.0, 'samples': 0,
+                    'power_sum': 0.0, 'max_power_watts': watts,
+                    'min_power_watts': watts, 'temp_sum': 0.0,
+                    'temp_count': 0, 'seconds': 0.0,
+                }
+            bucket['samples'] += 1
+            bucket['power_sum'] += watts
+            bucket['max_power_watts'] = max(bucket['max_power_watts'], watts)
+            bucket['min_power_watts'] = min(bucket['min_power_watts'], watts)
+
+            temperature = record.get('cpu_temp')
+            if temperature is not None:
+                try:
+                    bucket['temp_sum'] += float(temperature)
+                    bucket['temp_count'] += 1
+                except (TypeError, ValueError):
+                    pass
+
+            if previous is not None:
+                elapsed = (stamp - previous[0]).total_seconds()
+                if 0 < elapsed <= max_gap:
+                    average = (previous[1] + watts) / 2.0
+                    bucket['energy_kwh'] += average * elapsed / 3_600_000.0
+                    bucket['seconds'] += elapsed
+            previous = (stamp, watts)
+
+        summary = []
+        for key in sorted(buckets):
+            bucket = buckets[key]
+            samples = bucket['samples'] or 1
+            summary.append({
+                'month': bucket['month'],
+                'energy_kwh': round(bucket['energy_kwh'], 6),
+                'avg_power_watts': round(bucket['power_sum'] / samples, 2),
+                'max_power_watts': round(bucket['max_power_watts'], 2),
+                'min_power_watts': round(bucket['min_power_watts'], 2),
+                'avg_cpu_temp': (round(bucket['temp_sum'] / bucket['temp_count'], 1)
+                                 if bucket['temp_count'] else None),
+                'samples': bucket['samples'],
+                'hours': round(bucket['seconds'] / 3600.0, 2),
+            })
+        if months:
+            summary = summary[-int(months):]
+        return summary
+
     def reset_history(self):
         with self.lock:
             self.history = []

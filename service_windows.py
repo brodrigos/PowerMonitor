@@ -19,7 +19,8 @@ Uso, num prompt **como Administrador**, na pasta do executável:
 
 Host e porta ficam em `data/config.json`, na chave `web`; as variáveis de
 ambiente `POWERMONITOR_HOST` e `POWERMONITOR_PORT` têm precedência. Sem nada
-disso o serviço escuta em `127.0.0.1:9090`, ou seja, só nesta máquina.
+disso o serviço escuta em `0.0.0.0:9090`: o dashboard atende outro PC na mesma
+rede e pelo Tailscale. `--host 127.0.0.1` restringe a esta máquina.
 
 Detalhe do pywin32 que já mordeu: `HandleCommandLine` usa `getopt` sem modo GNU,
 então as opções (`--startup`, `--wait`) precisam vir **antes** do comando —
@@ -43,8 +44,8 @@ if PROJECT_ROOT not in sys.path:
 SERVICE_NAME = 'PowerMonitorService'
 SERVICE_DISPLAY_NAME = 'PowerMonitor Pro'
 SERVICE_DESCRIPTION = ('Dashboard de consumo eletrico do PC: serve o dashboard e a '
-                       'API HTTP em http://127.0.0.1:9090 '
-                       '(host e porta em data/config.json).')
+                       'API HTTP em http://localhost:9090 e, na rede, pelo IP da '
+                       'maquina (host e porta em data/config.json).')
 SERVICE_COMMANDS = ('stop', 'restart', 'remove', 'debug')
 ADMIN_COMMANDS = ('install', 'start', 'stop', 'restart', 'remove')
 START_TIMEOUT_SECONDS = 30
@@ -74,7 +75,7 @@ def web_settings():
     from modules.config_store import load_config
 
     web = load_config().get('web') or {}
-    host = os.environ.get('POWERMONITOR_HOST') or web.get('host') or '127.0.0.1'
+    host = os.environ.get('POWERMONITOR_HOST') or web.get('host') or '0.0.0.0'
     try:
         port = int(os.environ.get('POWERMONITOR_PORT') or web.get('port') or 9090)
     except (TypeError, ValueError):
@@ -301,7 +302,8 @@ def main(argv=None):
 
     if action == 'install':
         parser = argparse.ArgumentParser(prog=f'{SERVICE_NAME} install')
-        parser.add_argument('--host', help='interface de escuta (padrão: 127.0.0.1)')
+        parser.add_argument('--host', help='interface de escuta (padrão: 0.0.0.0, aceita a rede; '
+                                           '127.0.0.1 só esta maquina)')
         parser.add_argument('--port', type=int, help='porta (padrão: 9090)')
         parser.add_argument('--startup', default='auto',
                             choices=('auto', 'manual', 'disabled'),

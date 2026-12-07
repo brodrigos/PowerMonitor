@@ -71,7 +71,7 @@ def build():
     print(f'\nExecutável em {exe}')
     print('Passos seguintes, num prompt como Administrador:')
     print(f'  {exe} install              # instala com início automático')
-    print(f'  {exe} start                # sobe agora (dashboard em http://127.0.0.1:9090)')
+    print(f'  {exe} start                # sobe agora (dashboard em http://localhost:9090 e no IP da maquina)')
     print(f'  {exe} debug                # primeiro plano, para ver erros')
     print(f'  {exe} remove               # desinstala')
     print('Logs: data/logs/service.log ao lado do executável.')

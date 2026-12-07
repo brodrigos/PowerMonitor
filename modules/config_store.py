@@ -29,7 +29,7 @@ DEFAULTS = {
     'calibration': {'scale': 1.0, 'offset_watts': 0.0},
     'profile': {},
     # Servidor web (usado pelo serviço do Windows e por quem lê a configuração)
-    'web': {'host': '127.0.0.1', 'port': 9090, 'verbose': False},
+    'web': {'host': '0.0.0.0', 'port': 9090, 'verbose': False},
 }
 
 PROFILE_KEYS = (
