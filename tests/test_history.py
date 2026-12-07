@@ -1,7 +1,8 @@
-"""Histórico persistido: dois processos (GUI + serviço) na mesma pasta."""
+"""Histórico persistido em SQLite: dois processos (GUI + serviço) na mesma pasta."""
 
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -14,40 +15,41 @@ from modules.power_monitor import PowerMonitor  # noqa: E402
 
 
 def _record(timestamp, watts):
-    return {'timestamp': timestamp, 'cpu_power_watts': watts}
+    return {'timestamp': timestamp, 'total_power_watts': watts}
 
 
-class HistoryMergeTests(unittest.TestCase):
+class HistoryStoreTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
-        self.path = os.path.join(self.directory.name, 'consumption_history.json')
+        self.path = os.path.join(self.directory.name, 'consumption_history.db')
 
     def monitor(self):
-        return PowerMonitor({
-            'storage_file': self.path,
-            'max_records': 100,
-            'persist_every': 1,
-        })
+        return PowerMonitor({'storage_file': self.path, 'max_records': 100,
+                             'persist_every': 1})
 
-    def read_records(self):
-        with open(self.path, encoding='utf-8') as handle:
-            return json.load(handle)['records']
+    def stored(self, monitor=None):
+        monitor = monitor or self.monitor()
+        monitor.store.ensure()
+        return monitor.store.load_samples()
+
+    def stored_energy(self):
+        connection = sqlite3.connect(self.path)
+        try:
+            row = connection.execute("SELECT value FROM meta WHERE key='energy_kwh'").fetchone()
+            return json.loads(row[0]) if row else 0.0
+        finally:
+            connection.close()
 
     def test_dois_processos_nao_apagam_as_amostras_um_do_outro(self):
         interface = self.monitor()
         servico = self.monitor()
 
-        interface.history.append(_record('2026-12-07T10:00:00', 10.0))
-        interface._save_history()
+        interface.add_records([_record('2026-12-07T10:00:00', 10.0)])
+        servico.add_records([_record('2026-12-07T10:00:03', 20.0)])
+        interface.add_records([_record('2026-12-07T10:00:06', 30.0)])
 
-        servico.history.append(_record('2026-12-07T10:00:03', 20.0))
-        servico._save_history()
-
-        interface.history.append(_record('2026-12-07T10:00:06', 30.0))
-        interface._save_history()
-
-        stamps = [record['timestamp'] for record in self.read_records()]
+        stamps = [record['timestamp'] for record in self.stored()]
         self.assertEqual(stamps, ['2026-12-07T10:00:00',
                                   '2026-12-07T10:00:03',
                                   '2026-12-07T10:00:06'])
@@ -60,33 +62,93 @@ class HistoryMergeTests(unittest.TestCase):
         interface._save_history()
         servico._save_history()
 
-        with open(self.path, encoding='utf-8') as handle:
-            self.assertAlmostEqual(json.load(handle)['energy_kwh'], 1.5, places=6)
+        self.assertAlmostEqual(self.stored_energy(), 1.5, places=6)
 
-    def test_salvar_nao_deixa_arquivo_temporario(self):
+    def test_a_mesma_amostra_nao_e_gravada_duas_vezes(self):
         monitor = self.monitor()
-        monitor.history.append(_record('2026-12-07T10:00:00', 10.0))
-        monitor._save_history()
+        record = _record('2026-12-07T10:00:00', 10.0)
 
-        leftovers = [name for name in os.listdir(self.directory.name)
-                     if name.endswith('.tmp')]
-        self.assertEqual(leftovers, [])
+        monitor.add_records([record])
+        monitor.add_records([record])
 
-    def test_max_records_limita_o_arquivo_mesmo_com_dois_processos(self):
-        self.path = os.path.join(self.directory.name, 'pequeno.json')
+        self.assertEqual(len(self.stored()), 1)
+
+    def test_max_records_limita_o_banco_mesmo_com_dois_processos(self):
         interface = self.monitor()
-        interface.config['max_records'] = 2
         servico = self.monitor()
-        servico.config['max_records'] = 2
+        for monitor in (interface, servico):
+            monitor.config['max_records'] = 2
 
-        interface.history.extend([_record('2026-12-07T10:00:00', 1.0),
-                                  _record('2026-12-07T10:00:03', 2.0)])
-        interface._save_history()
-        servico.history.append(_record('2026-12-07T10:00:06', 3.0))
-        servico._save_history()
+        interface.add_records([_record('2026-12-07T10:00:00', 1.0),
+                               _record('2026-12-07T10:00:03', 2.0)])
+        servico.add_records([_record('2026-12-07T10:00:06', 3.0)])
 
-        stamps = [record['timestamp'] for record in self.read_records()]
+        stamps = [record['timestamp'] for record in self.stored()]
         self.assertEqual(stamps, ['2026-12-07T10:00:03', '2026-12-07T10:00:06'])
+
+    def test_migra_o_json_antigo_e_preserva_o_arquivo(self):
+        legacy = os.path.join(self.directory.name, 'consumption_history.json')
+        payload = {
+            'version': 3,
+            'energy_kwh': 2.5,
+            'monthly': {'2026-11': {'month': '2026-11', 'energy_kwh': 2.5, 'samples': 10,
+                                    'power_sum': 1000.0, 'max_power_watts': 120.0,
+                                    'min_power_watts': 80.0, 'temp_sum': 500.0,
+                                    'temp_count': 10, 'seconds': 3600.0}},
+            'records': [_record('2026-11-30T10:00:00', 100.0)],
+        }
+        with open(legacy, 'w', encoding='utf-8') as handle:
+            json.dump(payload, handle)
+
+        monitor = self.monitor()
+        monitor._load_history()
+
+        self.assertTrue(os.path.exists(legacy), 'o JSON antigo não deve ser apagado')
+        self.assertEqual(len(monitor.get_history()), 1)
+        self.assertAlmostEqual(monitor.get_statistics()['total_energy_kwh'], 2.5, places=6)
+        self.assertAlmostEqual(monitor.get_monthly_summary()[0]['energy_kwh'], 2.5, places=6)
+        # O dia não existia no arquivo antigo: é reconstruído da amostra.
+        self.assertEqual(monitor.get_daily_summary()[0]['date'], '2026-11-30')
+
+    def test_migracao_completa_o_mes_das_amostras_retidas(self):
+        legacy = os.path.join(self.directory.name, 'consumption_history.json')
+        payload = {
+            'version': 3,
+            'energy_kwh': 1.0,
+            'monthly': {'2026-11': {'month': '2026-11', 'energy_kwh': 1.0, 'samples': 5,
+                                    'power_sum': 500.0, 'max_power_watts': 120.0,
+                                    'min_power_watts': 90.0, 'temp_sum': 250.0,
+                                    'temp_count': 5, 'seconds': 600.0}},
+            'records': [_record('2026-12-01T10:00:00', 100.0)],
+        }
+        with open(legacy, 'w', encoding='utf-8') as handle:
+            json.dump(payload, handle)
+
+        monitor = self.monitor()
+        monitor._load_history()
+
+        months = {item['month']: item for item in monitor.get_monthly_summary()}
+        # Novembro vem do arquivo (não é reescrito pelas amostras retidas)...
+        self.assertAlmostEqual(months['2026-11']['energy_kwh'], 1.0, places=6)
+        self.assertEqual(months['2026-11']['samples'], 5)
+        # ...e dezembro, que só existe nas amostras, ganha o seu total.
+        self.assertEqual(months['2026-12']['samples'], 1)
+
+    def test_storage_file_json_aponta_para_o_banco_e_para_o_legado(self):
+        monitor = PowerMonitor({'storage_file': os.path.join(self.directory.name, 'h.json')})
+
+        self.assertTrue(monitor.db_path.endswith('h.db'))
+        self.assertEqual(monitor.legacy_storage_file,
+                         os.path.join(self.directory.name, 'h.json'))
+
+    def test_sem_dados_o_banco_e_criado_vazio(self):
+        monitor = self.monitor()
+        monitor._load_history()
+
+        self.assertEqual(monitor.get_history(), [])
+        self.assertEqual(monitor.get_monthly_summary(), [])
+        self.assertEqual(monitor.get_daily_summary(), [])
+        self.assertEqual(monitor.energy_kwh, 0.0)
 
 
 if __name__ == '__main__':

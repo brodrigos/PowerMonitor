@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import http.server
+import io
 import json
 import os
 import socket
@@ -27,13 +28,15 @@ import socketserver
 import sys
 import threading
 import time
+from datetime import datetime, timedelta
 from urllib.parse import parse_qs, urlparse
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from modules.config_store import apply_to_monitor, load_config
+from modules.config_store import apply_to_monitor, load_config, update_config
+from modules.data_exporter import DataExporter
 from modules.paths import app_dir, resource_dir
 from modules.power_monitor import PowerMonitor
 
@@ -88,6 +91,19 @@ class PowerMonitorHandler(http.server.BaseHTTPRequestHandler):
             except ValueError:
                 months = 0
             return self._send_json(self.monitor.get_monthly_summary(months or None))
+        if route == '/api/daily':
+            query = parse_qs(parsed.query)
+            try:
+                days = int((query.get('days') or ['0'])[0])
+            except ValueError:
+                days = 0
+            return self._send_json(self.monitor.get_daily_summary(days or None))
+        if route == '/api/plug':
+            return self._send_json({
+                'smart_plug': self.monitor.plug.status(),
+                'auto_calibration': self.monitor.calibrator.status(),
+                'calibration': dict(self.monitor.model.calibration),
+            })
         if route == '/api/processes':
             return self._send_json(self.monitor.get_process_list(10))
         if route == '/api/info':
@@ -105,6 +121,8 @@ class PowerMonitorHandler(http.server.BaseHTTPRequestHandler):
                 'gpu_power': sample['gpu_power']['gpu_power'],
                 'accuracy': sample['accuracy'],
             })
+        if route == '/api/export':
+            return self._export(parsed)
         if route == '/favicon.ico':
             return self._send_body(b'', 'image/x-icon', status=204)
 
@@ -131,12 +149,14 @@ class PowerMonitorHandler(http.server.BaseHTTPRequestHandler):
             self.send_header('Access-Control-Allow-Methods', 'GET, OPTIONS')
             self.send_header('Access-Control-Allow-Headers', 'Content-Type')
 
-    def _send_body(self, body, content_type, status=200, cache='no-store'):
+    def _send_body(self, body, content_type, status=200, cache='no-store', headers=None):
         self.send_response(status)
         self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(body)))
         if cache:
             self.send_header('Cache-Control', cache)
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self._cors_headers()
         self.end_headers()
         if body:
@@ -157,6 +177,39 @@ class PowerMonitorHandler(http.server.BaseHTTPRequestHandler):
                 continue
             return self._send_body(body, content_type)
         return self._send_body(f'{filename} não encontrado'.encode(), 'text/plain; charset=utf-8', status=404)
+
+    def _export(self, parsed):
+        """Baixa o histórico em CSV/JSON direto do dashboard (leitura apenas)."""
+        query = parse_qs(parsed.query)
+        fmt = (query.get('format') or ['csv'])[0].strip().lower()
+        if fmt not in ('csv', 'json'):
+            return self._send_json({'error': 'format inválido (use csv ou json)'}, status=400)
+        try:
+            days = int((query.get('days') or ['30'])[0])
+        except ValueError:
+            return self._send_json({'error': 'days inválido'}, status=400)
+
+        records = self.monitor.get_history()
+        if days > 0:
+            cutoff = (datetime.now() - timedelta(days=days)).isoformat(timespec='seconds')
+            records = [r for r in records if str(r.get('timestamp') or '') >= cutoff]
+        if not records:
+            return self._send_json({'error': 'nenhuma amostra no período'}, status=404)
+
+        buffer = io.StringIO()
+        exporter = DataExporter(self.monitor)
+        ok = (exporter.export_to_csv(buffer, data=records) if fmt == 'csv'
+              else exporter.export_to_json(buffer, data=records))
+        if not ok:
+            return self._send_json({'error': exporter.last_error or 'falha na exportação'},
+                                   status=500)
+
+        content_type = ('text/csv; charset=utf-8' if fmt == 'csv'
+                        else 'application/json; charset=utf-8')
+        filename = f"powermonitor-{datetime.now().strftime('%Y-%m-%d')}.{fmt}"
+        return self._send_body(buffer.getvalue().encode('utf-8'), content_type,
+                               headers={'Content-Disposition':
+                                        f'attachment; filename="{filename}"'})
 
     def log_message(self, format_string, *args):
         if getattr(self.server, 'verbose', False):
@@ -191,7 +244,10 @@ class PowerMonitorServer:
             user_config = load_config()
             merged = dict(user_config)
             merged.update(self.monitor_config)
-            self.monitor = PowerMonitor({'sample_interval': merged.get('sample_interval', 3)})
+            self.monitor = PowerMonitor(
+                {'sample_interval': merged.get('sample_interval', 3)},
+                calibration_sink=lambda calibration: update_config(
+                    {'calibration': calibration}))
             apply_to_monitor(self.monitor, user_config)
             apply_to_monitor(self.monitor, self.monitor_config)
 

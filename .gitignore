@@ -9,7 +9,13 @@ build/
 *.dll
 *.exe
 data/consumption_history.json
+data/consumption_history.json.lock
+data/*.lock
+data/*.db
+data/*.db-wal
+data/*.db-shm
 .env
 .venv/
 venv/
 installer/Output/
+artifacts/

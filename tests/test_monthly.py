@@ -28,8 +28,9 @@ def _record(timestamp, watts, temperature=None):
 def _ingest(monitor, records):
     """Passa as amostras pelo mesmo caminho do coletor: totais + histórico."""
     for record in records:
-        monitor._register_monthly(record)
+        monitor._register_buckets(record)
         monitor.history.append(record)
+        monitor._pending.append(record)
         monitor._last_record = record
 
 
@@ -37,7 +38,7 @@ class MonthlySummaryTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
-        self.path = os.path.join(self.directory.name, 'history.json')
+        self.path = os.path.join(self.directory.name, 'history.db')
 
     def monitor(self, **overrides):
         config = {
@@ -47,9 +48,9 @@ class MonthlySummaryTests(unittest.TestCase):
         config.update(overrides)
         return PowerMonitor(config)
 
-    def read_payload(self):
-        with open(self.path, encoding='utf-8') as handle:
-            return json.load(handle)
+    def stored_months(self, monitor):
+        monitor.store.ensure()
+        return monitor.store.load_buckets('month')
 
     def test_energia_e_medias_por_mes(self):
         monitor = self.monitor()
@@ -132,10 +133,9 @@ class MonthlySummaryTests(unittest.TestCase):
         ])
         monitor._save_history()
 
-        payload = self.read_payload()
-        # O arquivo só guarda as 2 amostras mais recentes...
-        self.assertEqual(len(payload['records']), 2)
-        self.assertEqual(sorted(payload['monthly']), ['2026-10'])
+        # O banco só guarda as 2 amostras mais recentes...
+        self.assertEqual(len(self.stored_months(monitor)), 1)
+        self.assertEqual(len(monitor.store.load_samples()), 2)
         esperado = monitor.get_monthly_summary()
 
         # ...mas o total do mês continua inteiro depois de reabrir o app.
@@ -150,6 +150,7 @@ class MonthlySummaryTests(unittest.TestCase):
         self.assertAlmostEqual(outubro['energy_kwh'], 4000.0 / 3_600_000.0, places=6)
 
     def test_arquivo_antigo_sem_totais_mensais_e_reconstruido(self):
+        legacy = os.path.join(self.directory.name, 'consumption_history.json')
         payload = {
             'version': 2,
             'energy_kwh': 0.0,
@@ -158,7 +159,7 @@ class MonthlySummaryTests(unittest.TestCase):
                 _record('2026-12-01T00:00:00', 300.0),
             ],
         }
-        with open(self.path, 'w', encoding='utf-8') as handle:
+        with open(legacy, 'w', encoding='utf-8') as handle:
             json.dump(payload, handle)
 
         monitor = self.monitor()
@@ -186,8 +187,22 @@ class MonthlySummaryTests(unittest.TestCase):
 
         interface._save_history()
 
-        self.assertEqual(sorted(self.read_payload()['monthly']),
-                         ['2026-10', '2026-12'])
+        self.assertEqual(sorted(self.stored_months(interface)), ['2026-10', '2026-12'])
+
+    def test_limpar_historico_limpa_os_totais_mensais(self):
+        monitor = self.monitor()
+        _ingest(monitor, [
+            _record('2026-10-01T00:00:00', 100.0),
+            _record('2026-10-01T01:00:00', 100.0),
+        ])
+        monitor._save_history()
+
+        monitor.reset_history()
+
+        self.assertEqual(self.stored_months(monitor), {})
+        self.assertEqual(monitor.store.load_samples(), [])
+        self.assertEqual(monitor.get_monthly_summary(), [])
+        self.assertEqual(monitor.get_daily_summary(), [])
 
     def test_importacao_de_csv_nao_move_o_cursor_das_amostras_vivas(self):
         monitor = self.monitor()
@@ -208,21 +223,6 @@ class MonthlySummaryTests(unittest.TestCase):
         # Dois intervalos de 10 s a 100 W (0,000556 kWh no total), medidos a
         # partir da amostra viva e não da última importada (outubro).
         self.assertAlmostEqual(dezembro['energy_kwh'], 2000.0 / 3_600_000.0, places=6)
-
-    def test_limpar_historico_limpa_os_totais_mensais(self):
-        monitor = self.monitor()
-        _ingest(monitor, [
-            _record('2026-10-01T00:00:00', 100.0),
-            _record('2026-10-01T01:00:00', 100.0),
-        ])
-        monitor._save_history()
-
-        monitor.reset_history()
-
-        payload = self.read_payload()
-        self.assertEqual(payload['monthly'], {})
-        self.assertEqual(payload['records'], [])
-        self.assertEqual(monitor.get_monthly_summary(), [])
 
 
 if __name__ == '__main__':

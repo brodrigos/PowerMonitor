@@ -282,6 +282,9 @@ class PowerModel:
             efficiency = psu_efficiency(self.profile['psu'].get('rating'), dc_watts / psu_watts)
             ac_watts = dc_watts / efficiency if efficiency else dc_watts
 
+        # Potência AC sem a calibração: é o que a calibração automática usa como
+        # variável independente (a tomada inteligente é o alvo).
+        raw_ac_watts = ac_watts
         ac_watts = ac_watts * self.calibration['scale'] + self.calibration['offset_watts']
         ac_watts = max(0.0, ac_watts) + float(self.profile.get('monitor_watts') or 0.0)
 
@@ -303,6 +306,7 @@ class PowerModel:
             'platform_watts': platform_w,
             'dc_watts': round(dc_watts, 2),
             'ac_watts': round(ac_watts, 2),
+            'ac_watts_raw': round(raw_ac_watts, 2),
             'psu_efficiency': round(efficiency, 4),
             'monitor_watts': round(float(self.profile.get('monitor_watts') or 0.0), 2),
             'on_battery': bool(on_battery),

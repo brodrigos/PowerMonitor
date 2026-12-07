@@ -76,6 +76,9 @@ class PowerMonitorApp:
             pass
 
         self.monitor = PowerMonitor({'sample_interval': 3})
+        # A calibração automática (tomada inteligente) grava no mesmo config.json.
+        self.monitor.calibration_sink = lambda calibration: update_config(
+            {'calibration': calibration})
         self.exporter = DataExporter(self.monitor)
         self.queue = queue.Queue()
         self.worker = None
@@ -499,6 +502,9 @@ class PowerMonitorApp:
             messagebox.showerror('Erro', self.exporter.last_error or 'Falha na exportação.')
 
     def _render_report(self, stats):
+        cost = stats.get('total_cost')
+        money = (f"{self.monitor.currency['symbol']} {cost:.2f}".strip()
+                 if cost is not None else 'sem preço do kWh configurado')
         text = (
             'RELATÓRIO DE CONSUMO\n'
             f'  Amostras: {stats["total_samples"]}\n'
@@ -506,6 +512,7 @@ class PowerMonitorApp:
             f'  Potência atual: {stats["current_power_watts"]:.1f} W\n'
             f'  Máxima / mínima: {stats["max_power_watts"]:.1f} W / {stats["min_power_watts"]:.1f} W\n'
             f'  Energia da sessão: {stats["total_energy_kwh"]:.4f} kWh\n'
+            f'  Custo da energia: {money}\n'
             f'  Precisão declarada: {stats["accuracy"]}\n\n'
             'RECURSOS\n'
             f'  CPU média: {stats["avg_cpu_percent"]:.0f}%\n'
@@ -614,6 +621,17 @@ class PowerMonitorApp:
                               'Use python main.py --calibrate para ajustar automaticamente.')
         offset_var = add_field('Calibração: offset (W)',
                                self.monitor.model.calibration['offset_watts'])
+        cost_var = add_field('Preço do kWh', self.monitor.price_per_kwh,
+                             'Em qualquer moeda; 0 mantém o custo desligado.')
+        currency_var = add_field('Moeda (código ISO)', self.monitor.currency['code'],
+                                 'Ex.: USD (padrão), EUR, BRL, GBP, JPY.')
+        plug_url_var = add_field('Tomada inteligente (URL)',
+                                 self.monitor.plug.config.get('url') or '',
+                                 'Opcional: Shelly/Tasmota usada para calibrar o modelo '
+                                 'sozinho. Ex.: http://192.168.0.50/status')
+        plug_type_var = add_field('Formato da tomada',
+                                  self.monitor.plug.config.get('type') or 'shelly',
+                                  'shelly, tasmota ou generic.')
 
         def save():
             try:
@@ -629,15 +647,25 @@ class PowerMonitorApp:
                     'scale': float(scale_var.get().replace(',', '.')),
                     'offset_watts': float(offset_var.get().replace(',', '.')),
                 }
+                price = max(0.0, float(cost_var.get().replace(',', '.') or 0.0))
+                currency = currency_var.get().strip().upper() or 'USD'
+                plug_url = plug_url_var.get().strip()
+                plug_type = plug_type_var.get().strip().lower() or 'shelly'
             except ValueError:
                 messagebox.showerror('Erro', 'Preencha todos os campos com números.')
                 return
 
             self.monitor.update_settings(sample_interval=interval, calibration=calibration,
                                          profile_updates=updates)
+            cost = self.monitor.set_cost(price, currency, '')
+            plug = {'enabled': bool(plug_url), 'url': plug_url, 'type': plug_type}
+            self.monitor.plug.update_config(plug)
+            self.monitor.config['plug'] = dict(plug)
             update_config({
                 'sample_interval': interval,
                 'calibration': calibration,
+                'cost': cost,
+                'plug': plug,
                 'profile': {
                     'cpu': {'tdp_watts': updates['cpu.tdp_watts']},
                     'gpu': {'tdp_watts': updates['gpu.tdp_watts']},

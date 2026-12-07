@@ -58,7 +58,7 @@ python main.py --calibrate
 
 O app mede o modelo em repouso e em carga, pede o valor real em cada ponto e ajusta `AC_final = AC_modelo × escala + offset` por mínimos quadrados (mostrando o R²). O resultado vai para `data/config.json` e passa a valer para CLI, interface e servidor (o serviço lê a configuração ao iniciar: reinicie-o com `restart` para aplicar uma mudança feita com ele no ar).
 
-Também dá para ajustar à mão em **Configurações**: TDP da CPU/GPU, potência e selo da fonte, monitor e os coeficientes de calibração. O TDP da CPU é o parâmetro que mais muda o resultado.
+Também dá para ajustar à mão em **Configurações**: TDP da CPU/GPU, potência e selo da fonte, monitor, os coeficientes de calibração, o preço do kWh com a moeda e a URL da tomada inteligente. O TDP da CPU é o parâmetro que mais muda o resultado.
 
 ## Instalação
 
@@ -77,6 +77,9 @@ python main.py --web --port 8080                  # outra porta
 python main.py --web --host 127.0.0.1             # só nesta máquina
 python main.py --once          # uma amostra com o detalhamento do cálculo
 python main.py --calibrate     # calibração guiada
+python main.py --price-per-kwh 0.17 --currency USD   # custo da energia (qualquer moeda)
+python main.py --plug-url http://192.168.0.50/status # tomada inteligente p/ calibrar
+python main.py --version       # versão instalada
 python test_console.py         # verificação rápida de todo o fluxo
 python -m unittest discover -s tests -v
 ```
@@ -106,7 +109,7 @@ python service_windows.py debug    :: primeiro plano, útil para ver o erro no c
 
 Se o serviço não subir, o motivo fica em `data\logs\service.log` e no Visualizador de Eventos (origem `PowerMonitorService`). O comando `status` retorna código 0 apenas quando o serviço está realmente em execução (parado ou inexistente devolve erro), o que permite usar em scripts.
 
-O desinstalador remove o serviço e o programa, mas **preserva `data\`** (histórico e configuração). No instalador `.exe`, a interface e o serviço compartilham a mesma pasta de dados (`{app}\data`, indicada em `{app}\service\data_dir.txt`), então TDP, calibração e histórico configurados na GUI valem também para o serviço. Como os dois podem salvar ao mesmo tempo, o histórico é mesclado por `timestamp` (com lock de arquivo) em vez de um sobrescrever o outro.
+O desinstalador remove o serviço e o programa, mas **preserva `data\`** (histórico e configuração). No instalador `.exe`, a interface e o serviço compartilham a mesma pasta de dados (`{app}\data`, indicada em `{app}\service\data_dir.txt`), então TDP, calibração e histórico configurados na GUI valem também para o serviço. Como os dois podem salvar ao mesmo tempo, o histórico fica em SQLite com uma linha por `timestamp`: cada processo insere só as suas amostras, em vez de um sobrescrever o outro.
 
 Host e porta do serviço vêm de `data/config.json` (`"web": {"host": "0.0.0.0", "port": 8080}`), graváveis no próprio comando: `PowerMonitorService.exe install --host 0.0.0.0 --port 8080`. As variáveis `POWERMONITOR_HOST` e `POWERMONITOR_PORT` têm precedência. O padrão é `0.0.0.0:9090`: o dashboard atende a rede local e o Tailscale sem configuração; `--host 127.0.0.1` restringe a esta máquina. A API não tem autenticação. Logs em `data/logs/service.log` (no instalador `.exe`, `{app}\data\logs\service.log`).
 
@@ -145,14 +148,55 @@ Os dois arquivos de instalação são gerados automaticamente pelo workflow a ca
 | Rota | Conteúdo |
 |---|---|
 | `GET /` | dashboard (`index.html`) |
-| `GET /api/stats` | estatísticas atuais (potência AC/DC, médias, kWh, precisão, fontes) |
+| `GET /api/stats` | estatísticas atuais (potência AC/DC, médias, kWh, custo com a moeda, energia e custo de hoje, precisão, fontes) |
 | `GET /api/history?limit=N` | histórico de amostras |
-| `GET /api/monthly?months=N` | relatório acumulado por mês: kWh, potência média/pico, temperatura média e amostras (os totais ficam gravados no arquivo de histórico, então sobrevivem ao descarte das amostras antigas) |
+| `GET /api/monthly?months=N` | relatório por mês: kWh, custo, potência média/pico, temperatura média e amostras |
+| `GET /api/daily?days=N` | relatório por dia, com os mesmos campos (gráfico dos últimos 30 dias no dashboard) |
+| `GET /api/export?format=csv\|json&days=N` | baixa o histórico como arquivo (o mesmo CSV/JSON que a interface exporta) |
+| `GET /api/plug` | estado da tomada inteligente e da calibração automática |
 | `GET /api/processes` | processos com maior uso de CPU |
-| `GET /api/info` | perfil de hardware detectado, notas e calibração |
+| `GET /api/info` | perfil de hardware, notas, calibração, custo, tomada, armazenamento e versão |
 | `GET /api/collect` | força uma amostra imediata |
 
-O relatório mensal não é recalculado a partir das amostras retidas: cada coleta soma a energia e as médias no mês correspondente, e esse acumulado é gravado junto do histórico (`monthly` no `consumption_history.json`). Assim o gráfico de barras cobre todos os meses desde a primeira coleta, mesmo que o histórico em memória guarde só as 10.000 amostras mais recentes — quando o app fica parado, os intervalos sem coleta não entram na conta (o mesmo limite de lacuna da integração de energia).
+### Armazenamento (SQLite)
+
+O histórico vive em `data/consumption_history.db` (SQLite, `sqlite3` do próprio Python — sem servidor nem dependência nova). Cada amostra é um `INSERT OR IGNORE` por `timestamp`: gravar só escreve o que é novo, e a interface e o serviço do Windows podem apontar para o mesmo arquivo (`POWERMONITOR_DATA_DIR`) sem um apagar as amostras do outro. WAL e `busy_timeout` deixam a leitura acontecer enquanto outra instância grava.
+
+Os totais por mês e por dia ficam em tabelas próprias, somados a cada coleta, e por isso cobrem toda a vida do app mesmo que `max_records` (10.000 amostras, ~8 h com o intervalo padrão) já tenha descartado as amostras antigas. Períodos sem coleta (app fechado, suspensão) não entram na conta: é o mesmo limite de lacuna da energia total, e cada intervalo é contabilizado no mês/dia da amostra mais nova.
+
+Quem já tinha o `consumption_history.json` de versões anteriores não perde nada: na primeira abertura o JSON é importado para o banco e **o arquivo original fica onde está**. Os totais mensais do arquivo são preservados e os diários (que o JSON não tinha) são reconstruídos a partir das amostras retidas.
+
+### Custo da energia (qualquer moeda)
+
+O preço do kWh e a moeda ficam em `data/config.json` — pela interface (**Configurações**), pela CLI (`--price-per-kwh` e `--currency`) ou editando o arquivo:
+
+```json
+"cost": { "price_per_kwh": 0.17, "currency": { "code": "USD", "symbol": "$" } }
+```
+
+O padrão é **USD** e o preço 0 (custo desligado: o dashboard mostra `—` e "Preço do kWh não configurado" em vez de inventar um valor). Qualquer código ISO 4217 funciona (`EUR`, `BRL`, `GBP`, `JPY`, `INR`, ...): o dashboard formata com `Intl.NumberFormat` a partir do código e o app escolhe o símbolo padrão quando ele não é informado. Como é só preço × kWh, uma tarifa com bandeira ou imposto entra direto no valor (use o custo médio do seu kWh).
+
+O custo aparece no cartão "Custo hoje", na tabela mensal, no gráfico diário e em `GET /api/stats` (`total_cost`, `today.cost`).
+
+### Tomada inteligente e calibração automática
+
+Uma tomada na rede (Shelly, Tasmota ou qualquer endpoint que devolva a potência em JSON) serve de referência para calibrar o modelo continuamente:
+
+```json
+"plug": { "enabled": true, "type": "shelly", "url": "http://192.168.0.50/status", "interval": 30 }
+```
+
+A cada `interval` segundos o app lê a potência real, grava `measured_watts` na amostra (aparece no CSV exportado) e acumula o par modelo × tomada. O ajuste de escala/offset só é aplicado quando todas as travas passam: pelo menos 120 pares, cargas variadas (amplitude ≥ 40 W), R² ≥ 0,9 e pelo menos 5% de melhora no erro médio em relação à calibração atual — no máximo uma vez por hora. Sem tomada configurada nada muda, e o `--calibrate` manual continua valendo. O estado fica em `GET /api/plug` e `GET /api/info`.
+
+### Alertas no dashboard e notificação externa
+
+Os limites de potência, temperatura, CPU e RAM continuam em **Configurações → Limites de alerta**. O dashboard agora lista os alertas (`GET /api/alerts`) e, para o caso em que ninguém está olhando a tela (serviço do Windows, systemd, container), o alerta pode sair da máquina:
+
+```json
+"alerts": { "webhook": { "url": "https://discord.com/api/webhooks/...", "format": "discord" } }
+```
+
+Formatos: `discord` (`content`), `slack` (`text`), `telegram` (com `telegram_bot_token` e `telegram_chat_id`) e `generic` (JSON com `text`, `severity`, `type`, `timestamp` e `source`). O envio roda em segundo plano, com timeout; falha de rede fica registrada em `last_webhook_error` e nunca interrompe a coleta.
 
 O servidor escuta em `0.0.0.0` por padrão, para ser consultado de outro PC. Ele expõe nomes de processos e dados do sistema **sem autenticação**: use só em rede confiável (a sua casa, o Tailscale) e `--host 127.0.0.1` quando não precisar de acesso remoto. CORS fica desligado a menos que `--allow-cors` seja passado (evita que qualquer site aberto no navegador leia a API local).
 
@@ -166,11 +210,22 @@ Se o outro PC não conectar:
 - confirme que o app está no ar no PC servidor (`http://localhost:9090` nele mesmo) e que ninguém mais usa a porta (`netstat -ano | findstr :9090`);
 - no Tailscale, confira `tailscale status` e se o acesso pela rede local está liberado nas configurações da tailnet (Shields Up bloqueia).
 
+### Rodar sempre no Linux (systemd) ou em Docker
+
+O serviço nativo só existe no Windows; no Linux o dashboard pode ficar no ar pelo systemd, com uma unit de exemplo em `deploy/powermonitor.service` (usuário dedicado, `StateDirectory` para o banco e endurecimento), e em container pela imagem de `deploy/Dockerfile`:
+
+```bash
+docker build -f deploy/Dockerfile -t powermonitor .
+docker run -d --name powermonitor -p 9090:9090 -v powermonitor-data:/data powermonitor
+```
+
+O `Dockerfile` explica como montar `/sys/class/powercap` e `/sys/class/hwmon` para leitura real (RAPL/hwmon); sem isso o app cai no modelo estimado, do mesmo jeito que no Windows sem NVML. Em ambos os casos o histórico fica no volume/`StateDirectory`, e vale o aviso de sempre: a API não tem autenticação.
+
 ## Estrutura
 
 ```
 PowerMonitor/
-├── main.py                  # CLI: GUI, servidor, amostra única, calibração
+├── main.py                  # CLI: GUI, servidor, amostra única, calibração, custo
 ├── server.py                # API HTTP + dashboard (ThreadingHTTPServer)
 ├── service_windows.py       # serviço do Windows (pywin32) do dashboard
 ├── package_service.py       # build do .exe do serviço (PyInstaller)
@@ -180,13 +235,18 @@ PowerMonitor/
 │   ├── sensors.py           # RAPL, NVML/nvidia-smi, hwmon AMD
 │   ├── temperature.py       # temperatura (psutil; LHM HTTP/WMI ou ACPI no Windows)
 │   ├── power_monitor.py     # coleta, energia (kWh), histórico, perfil detectado
-│   ├── alert_system.py      # limites de potência/temperatura/CPU/RAM
+│   ├── storage.py           # histórico em SQLite (amostras, totais por mês/dia)
+│   ├── smart_plug.py        # leitura da tomada inteligente (Shelly/Tasmota/genérico)
+│   ├── auto_calibration.py  # calibração automática com as travas de confiança
+│   ├── alert_system.py      # limites de potência/temperatura/CPU/RAM + webhook
 │   ├── data_exporter.py     # CSV, JSON, Excel, relatório em texto
 │   ├── paths.py             # data/ e recursos quando roda como .exe
+│   ├── version.py           # versão única (CLI, API e instalador)
 │   └── config_store.py      # configuração única (data/config.json)
+├── deploy/                  # unit systemd e Dockerfile para rodar sempre no ar
 ├── ui/main.py               # interface Tkinter com gráfico
-├── tests/                   # modelo, histórico, serviço, caminhos e temperatura
-└── data/                    # histórico e configuração (gerados em execução)
+├── tests/                   # modelo, histórico, diário/custo, tomada, alertas, versão
+└── data/                    # histórico SQLite e configuração (gerados em execução)
 ```
 
 ## Precisão: o que ainda não é medido
@@ -197,6 +257,8 @@ PowerMonitor/
 - Perdas de VRM, RGB, USB e watercooler customizado entram como `peripherals_watts` (Configurações).
 - Em notebook com bateria, a potência é calculada sem perdas de fonte e sem perdas de carga da bateria.
 - Buracos de coleta (app fechado, suspensão) não geram energia — o kWh acumulado é a soma das amostras reais.
+- A calibração automática melhora a escala/offset do modelo, mas não mede o que o modelo não vê: se a tomada mede um filtro de linha inteiro, o valor inclui o que estiver ligado nele.
+- O custo é preço × kWh: tarifa por bandeira, imposto e taxa de iluminação só entram se você usar o custo médio real do seu kWh.
 
 ## Licença
 

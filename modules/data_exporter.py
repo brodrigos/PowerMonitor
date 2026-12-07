@@ -11,12 +11,13 @@ Correções:
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import json
 from datetime import datetime
 
 HEADERS = ['Timestamp', 'Potência AC (W)', 'Potência DC (W)', 'Precisão',
-           'CPU %', 'GPU %', 'RAM %', 'Temp CPU (°C)']
+           'CPU %', 'GPU %', 'RAM %', 'Temp CPU (°C)', 'Medido na tomada (W)']
 
 
 def _row(record):
@@ -29,7 +30,21 @@ def _row(record):
         record.get('gpu_percent', ''),
         record.get('ram_percent', ''),
         record.get('cpu_temp', ''),
+        record.get('measured_watts', ''),
     ]
+
+
+@contextlib.contextmanager
+def _writable(target, newline=None):
+    """Aceita um caminho ou um objeto já aberto (o servidor exporta na memória)."""
+    if hasattr(target, 'write'):
+        yield target
+        return
+    handle = open(target, 'w', newline=newline, encoding='utf-8')
+    try:
+        yield handle
+    finally:
+        handle.close()
 
 
 class DataExporter:
@@ -51,7 +66,7 @@ class DataExporter:
             self.last_error = 'Nenhum dado para exportar'
             return False
         try:
-            with open(filepath, 'w', newline='', encoding='utf-8') as handle:
+            with _writable(filepath, newline='') as handle:
                 writer = csv.writer(handle)
                 writer.writerow(HEADERS)
                 for record in records:
@@ -67,7 +82,7 @@ class DataExporter:
             self.last_error = 'Nenhum dado para exportar'
             return False
         try:
-            with open(filepath, 'w', encoding='utf-8') as handle:
+            with _writable(filepath) as handle:
                 json.dump(records, handle, indent=2, ensure_ascii=False)
             return True
         except OSError as exc:

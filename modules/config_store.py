@@ -25,8 +25,18 @@ DEFAULTS = {
         'max_cpu_percent': 95.0,
         'max_ram_percent': 92.0,
         'alert_cooldown': 300.0,
+        # Notificação externa (o serviço roda sem janela para alguém ver)
+        'webhook': {'url': '', 'format': 'generic', 'timeout': 5.0,
+                    'telegram_bot_token': '', 'telegram_chat_id': ''},
     },
     'calibration': {'scale': 1.0, 'offset_watts': 0.0},
+    # Custo da energia: preço do kWh em qualquer moeda (código ISO 4217).
+    # O padrão é USD e o preço 0 até o usuário informar.
+    'cost': {'price_per_kwh': 0.0, 'currency': {'code': 'USD', 'symbol': '$'}},
+    # Tomada inteligente como referência para a calibração automática.
+    'plug': {'enabled': False, 'type': 'shelly', 'url': '', 'timeout': 3.0, 'interval': 30.0},
+    'auto_calibration': {'enabled': True, 'min_pairs': 120, 'min_r2': 0.9,
+                         'min_gain': 0.05},
     'profile': {},
     # Servidor web (usado pelo serviço do Windows e por quem lê a configuração)
     'web': {'host': '0.0.0.0', 'port': 9090, 'verbose': False},
@@ -110,7 +120,7 @@ def _flatten(node, prefix=''):
 
 def apply_to_monitor(monitor, config):
     """Empurra a configuração persistida para o monitor (intervalo, alertas,
-    calibração e perfil de hardware)."""
+    calibração, custo, tomada e perfil de hardware)."""
     if not config:
         return monitor
     if config.get('sample_interval'):
@@ -119,6 +129,15 @@ def apply_to_monitor(monitor, config):
         monitor.alert_system.update_config(config['alerts'])
     if config.get('calibration'):
         monitor.update_settings(calibration=config['calibration'])
+    if isinstance(config.get('cost'), dict):
+        cost = config['cost']
+        currency = cost.get('currency') if isinstance(cost.get('currency'), dict) else {}
+        monitor.set_cost(cost.get('price_per_kwh'), currency.get('code'), currency.get('symbol'))
+    if isinstance(config.get('plug'), dict):
+        monitor.plug.update_config(config['plug'])
+        monitor.config['plug'] = dict(config['plug'])
+    if isinstance(config.get('auto_calibration'), dict):
+        monitor.calibrator.update_config(config['auto_calibration'])
 
     profile = config.get('profile') or {}
     profile_updates = {key: value for key, value in _flatten(profile).items()

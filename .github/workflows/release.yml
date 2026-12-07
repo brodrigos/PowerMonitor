@@ -11,6 +11,33 @@ permissions:
   contents: write
 
 jobs:
+  testes-linux:
+    name: Testes no Linux (Python ${{ matrix.python }})
+    # O README promete Python 3.9+, e a coleta mais precisa do projeto
+    # (RAPL, hwmon, coretemp) só existe no Linux: aqui os dois pontos são
+    # verificados. Não depende dos jobs do Windows, roda em paralelo.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.9', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Dependências
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Testes
+        # A suíte roda sem sensores e sem Tkinter: as leituras reais são
+        # opcionais e caem no modelo estimado quando não existem.
+        run: python -m unittest discover -s tests -v
+
   windows:
     name: Instalador Windows
     runs-on: windows-latest

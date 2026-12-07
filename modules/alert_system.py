@@ -10,6 +10,8 @@ potência estimada, que antes era configurada mas nunca verificada.
 
 from __future__ import annotations
 
+import json
+import threading
 from datetime import datetime
 
 DEFAULT_CONFIG = {
@@ -21,16 +23,41 @@ DEFAULT_CONFIG = {
     'max_alerts': 200,
     'enabled': True,
     'power_sustained_samples': 3,  # amostras consecutivas acima do limite
+    # Notificação externa: o dashboard sem janela (serviço) não tem ninguém
+    # olhando, então o alerta precisa sair da máquina.
+    'webhook': {
+        'url': '',              # Discord/Slack/endpoint genérico (HTTP POST JSON)
+        'format': 'generic',    # discord | slack | telegram | generic
+        'timeout': 5.0,
+        'telegram_bot_token': '',
+        'telegram_chat_id': '',
+    },
 }
 
 
+def _post_json(url, payload, timeout=5.0):
+    """POST JSON minimo, sem dependência nova (usado pelo webhook)."""
+    import urllib.request
+
+    data = json.dumps(payload).encode('utf-8')
+    request = urllib.request.Request(url, data=data, method='POST',
+                                     headers={'Content-Type': 'application/json'})
+    with urllib.request.urlopen(request, timeout=float(timeout or 5.0)) as response:
+        return response.status
+
+
 class AlertSystem:
-    def __init__(self, config=None):
+    def __init__(self, config=None, sender=None, background=True):
         self.config = dict(DEFAULT_CONFIG)
         self.config.update(config or {})
         self.alerts = []
         self._last_triggered = {}
         self._power_streak = 0
+        # `sender` existe para os testes: fora deles o padrão é HTTP POST.
+        self._sender = sender or _post_json
+        self.background = background
+        self.last_webhook_error = None
+        self.last_webhook_at = None
 
     # ------------------------------------------------------------------ entrada
     def evaluate(self, sample):
@@ -93,7 +120,57 @@ class AlertSystem:
         if len(self.alerts) > limit:
             self.alerts = self.alerts[-limit:]
         print(f'[ALERTA] [{severity.upper()}] {message}')
+        self._notify(alert)
         return alert
+
+    # ----------------------------------------------------------------- webhook
+    def webhook_config(self):
+        webhook = self.config.get('webhook')
+        return dict(webhook) if isinstance(webhook, dict) else {}
+
+    def _webhook_request(self, alert, webhook):
+        """Monta `(url, payload)` para o formato configurado."""
+        text = (f"[PowerMonitor] {alert['severity'].upper()}: {alert['message']} "
+                f"({alert['timestamp']})")
+        fmt = str(webhook.get('format') or 'generic').lower()
+        if fmt == 'telegram':
+            token = str(webhook.get('telegram_bot_token') or '').strip()
+            chat_id = str(webhook.get('telegram_chat_id') or '').strip()
+            if not token or not chat_id:
+                return None, None
+            return (f'https://api.telegram.org/bot{token}/sendMessage',
+                    {'chat_id': chat_id, 'text': text})
+        url = str(webhook.get('url') or '').strip()
+        if not url:
+            return None, None
+        if fmt == 'discord':
+            return url, {'content': text}
+        if fmt == 'slack':
+            return url, {'text': text}
+        return url, {'text': text, 'severity': alert['severity'], 'type': alert['type'],
+                     'timestamp': alert['timestamp'], 'source': 'powermonitor'}
+
+    def _notify(self, alert):
+        """Envia o alerta em segundo plano (nunca segura a coleta)."""
+        webhook = self.webhook_config()
+        url, payload = self._webhook_request(alert, webhook)
+        if not url:
+            return None
+        timeout = webhook.get('timeout') or 5.0
+        if self.background:
+            threading.Thread(target=self._post, args=(url, payload, timeout),
+                             name='alert-webhook', daemon=True).start()
+            return None
+        return self._post(url, payload, timeout)
+
+    def _post(self, url, payload, timeout):
+        try:
+            self._sender(url, payload, timeout)
+            self.last_webhook_error = None
+        except Exception as exc:
+            self.last_webhook_error = f'{type(exc).__name__}: {exc}'
+        self.last_webhook_at = datetime.now().isoformat(timespec='seconds')
+        return self.last_webhook_error
 
     def _is_duplicate(self, alert_type):
         last = self._last_triggered.get(alert_type)
@@ -113,6 +190,25 @@ class AlertSystem:
 
     def update_config(self, new_config):
         self.config.update(new_config or {})
+
+    def status(self):
+        """Estado para `GET /api/info` (webhook configurado, erro, último envio)."""
+        webhook = self.webhook_config()
+        fmt = str(webhook.get('format') or 'generic').lower()
+        configured = bool(str(webhook.get('url') or '').strip())
+        if fmt == 'telegram':
+            configured = bool(webhook.get('telegram_bot_token') and webhook.get('telegram_chat_id'))
+        return {
+            'enabled': bool(self.config.get('enabled', True)),
+            'count': len(self.alerts),
+            'last': self.alerts[-1] if self.alerts else None,
+            'webhook': {
+                'configured': configured,
+                'format': webhook.get('format') or None,
+                'last_error': self.last_webhook_error,
+                'last_at': self.last_webhook_at,
+            },
+        }
 
     def get_alert_summary(self):
         if not self.alerts:

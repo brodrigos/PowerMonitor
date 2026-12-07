@@ -113,6 +113,7 @@
         .card.gpu::before { background: linear-gradient(90deg, #00b4ff, #0088ff); }
         .card.ram::before { background: linear-gradient(90deg, #c084fc, #a855f7); }
         .card.energy::before { background: linear-gradient(90deg, #f472b6, #ec4899); }
+        .card.cost::before { background: linear-gradient(90deg, #facc15, #ca8a04); }
         .card.temp::before { background: linear-gradient(90deg, #ef4444, #f97316); }
 
         .card-icon { font-size: 32px; margin-bottom: 12px; }
@@ -127,6 +128,7 @@
         .card.gpu .card-value { color: #00b4ff; }
         .card.ram .card-value { color: #c084fc; }
         .card.energy .card-value { color: #f472b6; }
+        .card.cost .card-value { color: #facc15; }
         .card.temp .card-value { color: #ef4444; }
 
         .card-label { font-size: 13px; color: rgba(255,255,255,0.5); text-transform: uppercase; letter-spacing: 1px; }
@@ -157,8 +159,9 @@
         }
         .chart-container { position: relative; height: 250px; }
         .chart-container.monthly { height: 300px; }
+        .chart-container.daily { height: 260px; }
 
-        /* Relatório mensal */
+        /* Relatório mensal / diário */
         .monthly-box { margin-bottom: 24px; }
         .monthly-hint {
             font-size: 12px;
@@ -167,6 +170,63 @@
         }
         .monthly-table { margin-top: 20px; }
         .monthly-table td:first-child { font-weight: 600; color: rgba(255,255,255,0.8); }
+
+        /* Alertas */
+        .alerts-box { margin-bottom: 24px; }
+        .alerts-list { display: flex; flex-direction: column; gap: 8px; }
+        .alert-item {
+            display: flex;
+            align-items: baseline;
+            gap: 12px;
+            padding: 10px 14px;
+            border-radius: 10px;
+            background: rgba(255,255,255,0.03);
+            border-left: 3px solid #fbbf24;
+            font-size: 13px;
+        }
+        .alert-item.critical { border-left-color: #ef4444; background: rgba(239,68,68,0.08); }
+        .alert-sev {
+            font-size: 10px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: #fbbf24;
+            min-width: 62px;
+        }
+        .alert-item.critical .alert-sev { color: #ef4444; }
+        .alert-time {
+            color: rgba(255,255,255,0.4);
+            font-size: 12px;
+            font-variant-numeric: tabular-nums;
+        }
+        .alert-msg { color: rgba(255,255,255,0.85); }
+
+        /* Exportação */
+        .export-bar {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 12px;
+            margin-bottom: 24px;
+        }
+        .export-link {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 10px 16px;
+            border-radius: 10px;
+            background: rgba(255,255,255,0.05);
+            border: 1px solid rgba(255,255,255,0.1);
+            color: #00b4ff;
+            text-decoration: none;
+            font-size: 13px;
+            font-weight: 600;
+            transition: all 0.2s ease;
+        }
+        .export-link:hover {
+            background: rgba(0,180,255,0.12);
+            border-color: rgba(0,180,255,0.35);
+        }
+        .export-note { font-size: 12px; color: rgba(255,255,255,0.3); }
 
         /* Table */
         .table-box {
@@ -203,6 +263,7 @@
         td.val-green { color: #00ff96; }
         td.val-blue { color: #00b4ff; }
         td.val-purple { color: #c084fc; }
+        td.val-cost { color: #facc15; font-weight: 600; }
 
         /* No data message */
         .no-data {
@@ -212,6 +273,9 @@
         }
         .no-data .icon { font-size: 48px; margin-bottom: 16px; }
         .no-data p { font-size: 16px; }
+        .alerts-list .no-data { padding: 30px; }
+        .alerts-list .no-data .icon { font-size: 32px; margin-bottom: 8px; }
+        .alerts-list .no-data p { font-size: 14px; }
 
         /* Loading spinner */
         .spinner {
@@ -274,6 +338,12 @@
                 <div class="card-label">Energia Total</div>
                 <div class="card-sub" id="cardEnergySub">Desde início</div>
             </div>
+            <div class="card cost">
+                <div class="card-icon">💵</div>
+                <div class="card-value" id="cardCost">—</div>
+                <div class="card-label">Custo Hoje</div>
+                <div class="card-sub" id="cardCostSub">Preço do kWh não configurado</div>
+            </div>
             <div class="card temp">
                 <div class="card-icon">🌡️</div>
                 <div class="card-value" id="cardTemp">--°C</div>
@@ -303,6 +373,7 @@
                         <tr>
                             <th>Mês</th>
                             <th>Energia</th>
+                            <th>Custo</th>
                             <th>Média</th>
                             <th>Pico</th>
                             <th>Temp. média</th>
@@ -310,10 +381,29 @@
                         </tr>
                     </thead>
                     <tbody id="monthlyTable">
-                        <tr><td colspan="6" class="no-data"><div class="icon">📅</div><p>Sem dados no período.</p></td></tr>
+                        <tr><td colspan="7" class="no-data"><div class="icon">📅</div><p>Sem dados no período.</p></td></tr>
                     </tbody>
                 </table>
             </div>
+        </div>
+
+        <div class="chart-box monthly-box">
+            <h3>📈 Energia por dia (kWh)</h3>
+            <div class="monthly-hint" id="dailyHint">Somando os últimos 30 dias…</div>
+            <div class="chart-container daily"><canvas id="dailyChart"></canvas></div>
+        </div>
+
+        <div class="table-box alerts-box">
+            <h3>⚠️ Alertas</h3>
+            <div class="alerts-list" id="alertsList">
+                <div class="no-data"><div class="icon">✅</div><p>Nenhum alerta nesta sessão.</p></div>
+            </div>
+        </div>
+
+        <div class="export-bar">
+            <a class="export-link" id="exportCsv" href="/api/export?format=csv&amp;days=30" download>⬇ Baixar CSV (30 dias)</a>
+            <a class="export-link" id="exportJson" href="/api/export?format=json&amp;days=30" download>⬇ Baixar JSON (30 dias)</a>
+            <span class="export-note">Histórico de amostras do período, gerado pelo servidor.</span>
         </div>
 
         <div class="table-box">
@@ -435,7 +525,62 @@
             }
         });
 
+        const dailyChart = new Chart(document.getElementById('dailyChart'), {
+            type: 'bar',
+            data: {
+                labels: [],
+                datasets: [{
+                    label: 'Energia (kWh)',
+                    data: [],
+                    backgroundColor: 'rgba(0,180,255,0.45)',
+                    borderColor: '#00b4ff',
+                    borderWidth: 1,
+                    borderRadius: 4
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: { display: false },
+                    tooltip: {
+                        callbacks: {
+                            label: (ctx) => {
+                                const item = dailyItems[ctx.dataIndex] || {};
+                                let text = num(item.energy_kwh, 4) + ' kWh';
+                                if (hasPrice() && item.cost !== null && item.cost !== undefined) {
+                                    text += ' · ' + money(item.cost);
+                                }
+                                return text;
+                            }
+                        }
+                    }
+                },
+                scales: {
+                    x: {
+                        ticks: {
+                            autoSkip: true,
+                            maxTicksLimit: 6,
+                            color: 'rgba(255,255,255,0.5)',
+                            font: { size: 11 }
+                        },
+                        grid: { display: false }
+                    },
+                    y: {
+                        beginAtZero: true,
+                        ticks: { color: 'rgba(255,255,255,0.4)', font: { size: 10 } },
+                        grid: { color: 'rgba(255,255,255,0.05)' },
+                        title: { display: true, text: 'kWh', color: 'rgba(255,255,255,0.35)', font: { size: 10 } }
+                    }
+                },
+                animation: { duration: 500 }
+            }
+        });
+
         let dataHistory = [];
+        let dailyItems = [];
+        let currency = { code: 'USD', symbol: '$' };
+        let pricePerKwh = 0;
         let connected = false;
         const num = (value, digits = 1) => (Number(value) || 0).toFixed(digits);
         const MESES = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
@@ -444,14 +589,34 @@
             const index = Number(parts[1]) - 1;
             return (MESES[index] || value) + '/' + (parts[0] || '');
         };
+        const dayLabel = (value) => {
+            const parts = String(value || '').split('-');
+            if (parts.length !== 3) return String(value || '');
+            return parts[2] + '/' + parts[1];
+        };
+        const hasPrice = () => Number(pricePerKwh) > 0;
+        const money = (value) => {
+            if (value === null || value === undefined || value === '') return '—';
+            const amount = Number(value);
+            if (!isFinite(amount)) return '—';
+            const code = (currency && currency.code) || 'USD';
+            try {
+                return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: code }).format(amount);
+            } catch (e) {
+                return ((currency && currency.symbol) || '') + num(amount, 2);
+            }
+        };
 
         async function fetchData() {
             try {
-                // Sempre same-origin: funciona com túnel SSH e com o servidor local
-                const [statsRes, historyRes, monthlyRes] = await Promise.all([
+                // Sempre same-origin: funciona com túnel SSH e com o servidor local.
+                // As rotas novas são opcionais: um servidor antigo não derruba a página.
+                const [statsRes, historyRes, monthlyRes, dailyRes, alertsRes] = await Promise.all([
                     fetch('/api/stats'),
                     fetch('/api/history'),
-                    fetch('/api/monthly')
+                    fetch('/api/monthly'),
+                    fetch('/api/daily?days=30').catch(() => null),
+                    fetch('/api/alerts').catch(() => null)
                 ]);
 
                 if (!statsRes.ok || !historyRes.ok || !monthlyRes.ok) throw new Error('Erro na requisição');
@@ -459,12 +624,19 @@
                 const stats = await statsRes.json();
                 const history = await historyRes.json();
                 const monthlyData = await monthlyRes.json();
+                const dailyData = (dailyRes && dailyRes.ok) ? await dailyRes.json().catch(() => null) : null;
+                const alertsData = (alertsRes && alertsRes.ok) ? await alertsRes.json().catch(() => null) : null;
 
                 if (!connected) {
                     connected = true;
                     document.getElementById('statusBadge').className = 'status-badge online';
                     document.getElementById('statusText').textContent = 'Conectado';
                 }
+
+                currency = stats.currency && stats.currency.code
+                    ? { code: String(stats.currency.code), symbol: stats.currency.symbol || '' }
+                    : { code: 'USD', symbol: '$' };
+                pricePerKwh = Number(stats.price_per_kwh) || 0;
 
                 // Cartões mostram o estado ATUAL (antes exibiam médias rotuladas como "Carga")
                 document.getElementById('cardPower').textContent = num(stats.current_power_watts) + ' W';
@@ -474,6 +646,18 @@
                 document.getElementById('cardEnergy').textContent = num(stats.total_energy_kwh, 4) + ' kWh';
                 document.getElementById('cardTemp').textContent =
                     stats.cpu_temp === null || stats.cpu_temp === undefined ? 'N/A' : num(stats.cpu_temp) + '°C';
+
+                // Custo de hoje: nunca inventa número quando o preço do kWh não está configurado
+                const today = stats.today || {};
+                const todayCost = hasPrice() ? today.cost : null;
+                document.getElementById('cardCost').textContent =
+                    todayCost === null || todayCost === undefined ? '—' : money(todayCost);
+                document.getElementById('cardCostSub').textContent = hasPrice()
+                    ? 'Hoje · ' + currency.code
+                    : 'Preço do kWh não configurado';
+                document.getElementById('cardEnergySub').textContent = hasPrice()
+                    ? 'Desde início · ' + money(stats.total_cost)
+                    : 'Desde início';
 
                 const sources = stats.sources || {};
                 document.getElementById('modelLine').textContent =
@@ -532,16 +716,21 @@
                 monthlyChart.update('none');
 
                 const totalMonthKwh = monthly.reduce((sum, m) => sum + Number(m.energy_kwh || 0), 0);
+                const hasAnyCost = hasPrice() && monthly.some(m => m.cost !== null && m.cost !== undefined);
+                const totalMonthCost = monthly.reduce(
+                    (sum, m) => sum + (m.cost === null || m.cost === undefined ? 0 : Number(m.cost)), 0);
                 document.getElementById('monthlyHint').textContent = monthly.length
                     ? 'Total no período: ' + num(totalMonthKwh, 4) + ' kWh em ' + monthly.length +
-                      (monthly.length === 1 ? ' mês' : ' meses') + ' · totais gravados no histórico'
+                      (monthly.length === 1 ? ' mês' : ' meses') +
+                      (hasAnyCost ? ' · custo ' + money(totalMonthCost) : '') +
+                      ' · totais gravados no histórico'
                     : 'Sem dados no período.';
 
                 const monthBody = document.getElementById('monthlyTable');
                 monthBody.innerHTML = '';
                 if (!monthly.length) {
                     monthBody.innerHTML =
-                        '<tr><td colspan="6" class="no-data"><div class="icon">📅</div>' +
+                        '<tr><td colspan="7" class="no-data"><div class="icon">📅</div>' +
                         '<p>Sem dados no período.</p></td></tr>';
                 } else {
                     monthly.slice().reverse().forEach(m => {
@@ -549,6 +738,7 @@
                         tr.innerHTML =
                             '<td>' + monthLabel(m.month) + '</td>' +
                             '<td class="val-w">' + num(m.energy_kwh, 4) + ' kWh</td>' +
+                            '<td class="val-cost">' + money(m.cost) + '</td>' +
                             '<td class="val-green">' + num(m.avg_power_watts) + ' W</td>' +
                             '<td class="val-blue">' + num(m.max_power_watts) + ' W</td>' +
                             '<td class="val-purple">' + (m.avg_cpu_temp == null ? 'N/A' : num(m.avg_cpu_temp) + '°C') + '</td>' +
@@ -557,12 +747,76 @@
                     });
                 }
 
+                // Energia por dia (últimos 30 dias)
+                if (Array.isArray(dailyData)) renderDaily(dailyData, today);
+                renderAlerts(Array.isArray(alertsData) ? alertsData : null);
+
             } catch (e) {
                 console.error('Erro:', e);
                 connected = false;
                 document.getElementById('statusBadge').className = 'status-badge offline';
                 document.getElementById('statusText').textContent = 'Servidor indisponível';
             }
+        }
+
+        function renderDaily(daily, today) {
+            dailyItems = daily;
+            dailyChart.data.labels = daily.map(d => dayLabel(d.date));
+            dailyChart.data.datasets[0].data = daily.map(d => Number(d.energy_kwh || 0));
+            dailyChart.update('none');
+
+            const todayKwh = today && today.energy_kwh !== undefined
+                ? Number(today.energy_kwh || 0)
+                : (daily.length ? Number(daily[daily.length - 1].energy_kwh || 0) : 0);
+            const todayCost = today && today.cost !== undefined && today.cost !== null
+                ? today.cost
+                : (daily.length ? daily[daily.length - 1].cost : null);
+
+            let hint = 'Hoje: ' + num(todayKwh, 4) + ' kWh';
+            if (hasPrice() && todayCost !== null && todayCost !== undefined) {
+                hint += ' · Custo: ' + money(todayCost);
+            }
+            hint += ' · ' + daily.length + (daily.length === 1 ? ' dia' : ' dias');
+            document.getElementById('dailyHint').textContent = daily.length
+                ? hint
+                : 'Sem dados no período.';
+        }
+
+        function renderAlerts(alerts) {
+            const list = document.getElementById('alertsList');
+            if (!alerts) return;                 // mantém o último conteúdo renderizado
+            list.innerHTML = '';
+            if (!alerts.length) {
+                const empty = document.createElement('div');
+                empty.className = 'no-data';
+                empty.innerHTML = '<div class="icon">✅</div><p>Nenhum alerta nesta sessão.</p>';
+                list.appendChild(empty);
+                return;
+            }
+            alerts.slice().reverse().slice(0, 10).forEach(alert => {
+                const item = document.createElement('div');
+                item.className = 'alert-item' + (alert.severity === 'critical' ? ' critical' : '');
+
+                const severity = document.createElement('span');
+                severity.className = 'alert-sev';
+                severity.textContent = alert.severity === 'critical' ? 'crítico' : 'atenção';
+
+                const time = document.createElement('span');
+                time.className = 'alert-time';
+                const stamp = alert.timestamp ? new Date(alert.timestamp) : null;
+                time.textContent = stamp && !isNaN(stamp.getTime())
+                    ? stamp.toLocaleTimeString()
+                    : (alert.timestamp || '');
+
+                const message = document.createElement('span');
+                message.className = 'alert-msg';
+                message.textContent = alert.message || alert.type || '';
+
+                item.appendChild(severity);
+                item.appendChild(time);
+                item.appendChild(message);
+                list.appendChild(item);
+            });
         }
 
         fetchData();

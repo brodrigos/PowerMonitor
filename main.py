@@ -8,6 +8,8 @@ Uso:
     python main.py --web --host 127.0.0.1       # só nesta máquina
     python main.py --once          # uma amostra no terminal (diagnóstico)
     python main.py --calibrate     # calibra o modelo com uma medição externa
+    python main.py --price-per-kwh 0.17 --currency USD   # custo da energia
+    python main.py --plug-url http://192.168.0.50/status  # tomada p/ calibração
 
 Não instala nada automaticamente: a versão anterior rodava `pip install` dentro
 do app (com o pip errado, sem tratar falha e, na interface, retornando erro
@@ -27,6 +29,8 @@ PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+from modules.version import version_string  # noqa: E402  (precisa do sys.path)
+
 
 def missing_dependencies(include_tkinter=False):
     required = ['psutil']
@@ -44,12 +48,37 @@ def _report_missing(missing, include_tkinter=False):
 
 def _build_monitor(config_path=None):
     """Monitor recém-criado já com a configuração do disco (partida do app)."""
-    from modules.config_store import apply_to_monitor, load_config
+    from modules.config_store import apply_to_monitor, load_config, update_config
     from modules.power_monitor import PowerMonitor
 
-    monitor = PowerMonitor({'sample_interval': 1})
+    monitor = PowerMonitor(
+        {'sample_interval': 1},
+        calibration_sink=lambda calibration: update_config(
+            {'calibration': calibration}, path=config_path))
     apply_to_monitor(monitor, load_config(config_path))
     return monitor
+
+
+def _apply_cli_overrides(args):
+    """Grava em data/config.json o que veio pela linha de comando."""
+    updates = {}
+    cost = {}
+    if args.price_per_kwh is not None:
+        cost['price_per_kwh'] = max(0.0, float(args.price_per_kwh))
+    if args.currency:
+        # símbolo vazio -> `_normalize_cost` escolhe o símbolo padrão da moeda
+        cost['currency'] = {'code': args.currency, 'symbol': ''}
+    if cost:
+        updates['cost'] = cost
+    if args.plug_url:
+        plug = {'enabled': True, 'url': args.plug_url}
+        if args.plug_type:
+            plug['type'] = args.plug_type
+        updates['plug'] = plug
+    if not updates:
+        return None
+    from modules.config_store import update_config
+    return update_config(updates)
 
 
 def run_once():
@@ -157,12 +186,23 @@ def main(argv=None):
     parser.add_argument('--verbose', action='store_true', help='loga as requisições HTTP')
     parser.add_argument('--once', action='store_true', help='coleta uma amostra e imprime o detalhamento')
     parser.add_argument('--calibrate', action='store_true', help='calibra o modelo com uma medição externa')
+    parser.add_argument('--version', action='version', version=version_string())
+    parser.add_argument('--price-per-kwh', type=float, default=None,
+                        help='preço do kWh na moeda de --currency (fica salvo em data/config.json)')
+    parser.add_argument('--currency', default=None,
+                        help='código ISO da moeda do preço do kWh (padrão: USD)')
+    parser.add_argument('--plug-url', default=None,
+                        help='URL da tomada inteligente usada na calibração automática')
+    parser.add_argument('--plug-type', default=None, choices=('shelly', 'tasmota', 'generic'),
+                        help='formato da resposta da tomada (padrão: shelly)')
     args = parser.parse_args(argv)
 
     missing = missing_dependencies(include_tkinter=not (args.web or args.once or args.calibrate))
     if missing:
         _report_missing(missing, include_tkinter=not args.web)
         return 1
+
+    _apply_cli_overrides(args)
 
     if args.once:
         return run_once()

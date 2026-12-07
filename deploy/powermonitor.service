@@ -1,0 +1,75 @@
+; PowerMonitor Pro - dashboard web sempre no ar no Linux (systemd)
+;
+; Instalação, como root:
+;
+;   sudo useradd --system --home /opt/PowerMonitor --shell /usr/sbin/nologin powermonitor
+;   sudo git clone https://github.com/brodrigos/PowerMonitor /opt/PowerMonitor
+;   sudo python3 -m venv /opt/PowerMonitor/.venv
+;   sudo /opt/PowerMonitor/.venv/bin/pip install -r /opt/PowerMonitor/requirements.txt
+;   sudo install -d -o powermonitor -g powermonitor /var/lib/powermonitor
+;   sudo cp /opt/PowerMonitor/deploy/powermonitor.service /etc/systemd/system/
+;   sudo systemctl daemon-reload
+;   sudo systemctl enable --now powermonitor
+;   curl http://localhost:9090/api/stats
+;
+; Se você instalou num venv (recomendado), troque a linha ExecStart por:
+;   ExecStart=/opt/PowerMonitor/.venv/bin/python /opt/PowerMonitor/main.py --web --host 0.0.0.0 --port 9090
+;
+; Logs: journalctl -u powermonitor -f
+;
+; Leitura real de potência e temperatura (RAPL e hwmon):
+;   - /sys/class/hwmon costuma ser legível por qualquer usuário;
+;   - /sys/class/powercap/intel-rapl:0/energy_uj é, na maioria das distros,
+;     root:root 0400. Sem acesso a ele o app NÃO quebra: cai no modelo
+;     estimado (precisão "baixa" em vez de "alta"). Para liberar a leitura,
+;     escolha UMA das opções:
+;       a) regra udev no host (mais seguro, mantém o serviço sem privilégio):
+;          echo 'SUBSYSTEM=="powercap", ACTION=="add", RUN+="/bin/chmod 0444 /sys/class/powercap/intel-rapl:0/energy_uj"' \
+;            | sudo tee /etc/udev/rules.d/99-powermonitor-rapl.rules
+;          sudo udevadm control --reload-rules && sudo udevadm trigger
+;       b) descomentar AmbientCapabilities=CAP_DAC_READ_SEARCH abaixo (dá ao
+;          serviço permissão de leitura em qualquer arquivo do sistema; use
+;          apenas se souber o que está fazendo).
+;
+; O dashboard NÃO tem autenticação: em rede compartilhada prefira
+; --host 127.0.0.1 atrás de um proxy com login, ou restrinja a porta no
+; firewall/tailnet.
+
+[Unit]
+Description=PowerMonitor Pro - dashboard de consumo elétrico
+Documentation=https://github.com/brodrigos/PowerMonitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=powermonitor
+Group=powermonitor
+WorkingDirectory=/opt/PowerMonitor
+Environment=PYTHONUNBUFFERED=1
+Environment=POWERMONITOR_DATA_DIR=/var/lib/powermonitor
+ExecStart=/usr/bin/python3 /opt/PowerMonitor/main.py --web --host 0.0.0.0 --port 9090
+Restart=always
+RestartSec=5
+
+# Diretório de dados (histórico SQLite e config.json), criado e de
+# propriedade do serviço. Equivale a /var/lib/powermonitor.
+StateDirectory=powermonitor
+StateDirectoryMode=0750
+
+# Endurecimento: nada aqui impede a leitura de /sys/class/powercap e
+# /sys/class/hwmon (montagens somente leitura continuam legíveis).
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+# AmbientCapabilities=CAP_DAC_READ_SEARCH
+
+[Install]
+WantedBy=multi-user.target
