@@ -16,9 +16,11 @@ Aqui a leitura tem dois caminhos:
   muitas placas representa a zona térmica do gabinete, não o die da CPU.
 
 As consultas no Windows usam PowerShell/CIM (`Get-CimInstance`), presente em
-qualquer Windows suportado, sem instalar mais nada. Cada chamada custa algumas
-centenas de milissegundos, então o valor é cacheado e a fonte é detectada uma
-única vez por processo.
+qualquer Windows suportado, sem instalar mais nada. Cada chamada sobe um
+processo e pode levar de um a três segundos; por isso o valor é cacheado por
+`WINDOWS_CACHE_SECONDS` (as amostras entre duas leituras reaproveitam o último
+valor) e uma fonte ausente só é procurada de novo depois de
+`WINDOWS_RETRY_SECONDS`.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from __future__ import annotations
 import platform
 import shutil
 import subprocess
+import threading
 import time
 
 import psutil
@@ -37,21 +40,25 @@ PSUTIL_KEYS = ('coretemp', 'k10temp', 'zenpower', 'cpu_thermal', 'acpitz')
 MIN_CELSIUS = 0.0
 MAX_CELSIUS = 130.0
 
-# No Windows cada leitura sobe um processo do PowerShell; 15 s é suficiente
-# para o dashboard e evita gastar CPU à toa.
-WINDOWS_CACHE_SECONDS = 15.0
+# No Windows cada leitura sobe um processo do PowerShell; a temperatura muda
+# devagar, então 60 s não atrasam o dashboard e evitam gastar CPU à toa.
+WINDOWS_CACHE_SECONDS = 60.0
 # Fonte ausente é reconsultada de vez em quando, para pegar o caso de o
 # LibreHardwareMonitor ter sido aberto depois do app.
-WINDOWS_RETRY_SECONDS = 60.0
+WINDOWS_RETRY_SECONDS = 120.0
 
-# `Sensor` do LibreHardwareMonitor/OpenHardwareMonitor. O `break` evita ler os
-# dois namespaces quando o primeiro existe.
-_LHM_NAMESPACES = ('root/LibreHardwareMonitor', 'root/OpenHardwareMonitor')
+# `Sensor` do LibreHardwareMonitor/OpenHardwareMonitor. O script para no
+# primeiro namespace que tiver temperatura de CPU; a ACPI só é consultada se
+# nenhum monitor de hardware estiver aberto. Cada consulta tem o seu try/catch
+# e o script termina com `exit 0`: uma fonte indisponível não pode apagar o
+# resultado da outra nem derrubar a leitura inteira.
 _WINDOWS_SCRIPT = """
 $ErrorActionPreference = 'SilentlyContinue'
+$found = $false
 foreach ($ns in @('root/LibreHardwareMonitor', 'root/OpenHardwareMonitor')) {
-  $sensors = @(Get-CimInstance -Namespace $ns -ClassName Sensor -ErrorAction SilentlyContinue)
-  $found = $false
+  try {
+    $sensors = @(Get-CimInstance -Namespace $ns -ClassName Sensor -ErrorAction Stop)
+  } catch { $sensors = @() }
   foreach ($sensor in $sensors) {
     if ($sensor.SensorType -eq 'Temperature' -and $null -ne $sensor.Value) {
       $value = $sensor.Value.ToString([System.Globalization.CultureInfo]::InvariantCulture)
@@ -61,13 +68,18 @@ foreach ($ns in @('root/LibreHardwareMonitor', 'root/OpenHardwareMonitor')) {
   }
   if ($found) { break }
 }
-$zones = @(Get-CimInstance -Namespace root/WMI -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue)
-foreach ($zone in $zones) {
-  if ($null -ne $zone.CurrentTemperature) {
-    $value = $zone.CurrentTemperature.ToString([System.Globalization.CultureInfo]::InvariantCulture)
-    'ACPI|' + $zone.InstanceName + '|' + $value
+if (-not $found) {
+  try {
+    $zones = @(Get-CimInstance -Namespace root/WMI -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop)
+  } catch { $zones = @() }
+  foreach ($zone in $zones) {
+    if ($null -ne $zone.CurrentTemperature) {
+      $value = $zone.CurrentTemperature.ToString([System.Globalization.CultureInfo]::InvariantCulture)
+      'ACPI|' + $zone.InstanceName + '|' + $value
+    }
   }
 }
+exit 0
 """.strip()
 
 
@@ -91,15 +103,17 @@ def pick_lhm_sensor(entries):
     """Escolhe a temperatura da CPU dentre os sensores do LibreHardwareMonitor.
 
     `entries` é uma lista de `(nome, valor_em_celsius)`. Prefere
-    `CPU Package`/`Tctl`/`Tdie`; depois núcleos individuais; por último qualquer
-    sensor que não seja de GPU, disco ou placa-mãe.
+    `CPU Package`/`Tctl`/`Tdie`; depois qualquer núcleo; por último outra
+    leitura de CPU. Sensores de GPU, disco, bateria e placa-mãe ficam de fora.
     """
+    ignored = ('gpu', 'ssd', 'hdd', 'drive', 'battery', 'motherboard',
+               'chipset', 'vrm', 'ambient')
     cpu_entries = []
     for name, value in entries:
         if value is None or not _plausible(value):
             continue
         label = str(name or '').lower()
-        if any(word in label for word in ('gpu', 'ssd', 'hdd', 'drive', 'battery')):
+        if any(word in label for word in ignored):
             continue
         cpu_entries.append((label, float(value)))
     if not cpu_entries:
@@ -156,8 +170,9 @@ def _run_powershell(script, timeout):
         )
     except (OSError, subprocess.SubprocessError):
         return ''
-    if result.returncode != 0:
-        return ''
+    # O código de saída não importa: o script termina com `exit 0`, mas se uma
+    # consulta opcional falhar o PowerShell ainda pode devolver 1. O que vale é
+    # o que saiu no stdout (as linhas LHM/ACPI já lidas).
     return result.stdout or ''
 
 
@@ -165,7 +180,7 @@ class CpuTemperature:
     """Leitor com cache; `read()` sempre devolve °C ou None, nunca levanta."""
 
     def __init__(self, cache_seconds=WINDOWS_CACHE_SECONDS,
-                 retry_seconds=WINDOWS_RETRY_SECONDS, timeout=6.0,
+                 retry_seconds=WINDOWS_RETRY_SECONDS, timeout=10.0,
                  system=None, runner=None, clock=None):
         self.cache_seconds = cache_seconds
         self.retry_seconds = retry_seconds
@@ -173,32 +188,27 @@ class CpuTemperature:
         self._system = system or platform.system()
         self._runner = runner or _run_powershell
         self._clock = clock or time.monotonic
+        self._lock = threading.RLock()
         self._value = None
         self._source = None
         self._detail = None
         self._last_attempt = None
-        self._psutil_key = None
 
     # ------------------------------------------------------------------ leitura
     def read(self):
-        if self._system == 'Windows':
-            return self._read_windows()
-        return self._read_psutil()
+        with self._lock:
+            if self._system == 'Windows':
+                return self._read_windows()
+            return self._read_psutil()
 
     def _read_psutil(self):
-        self._detail = None
         try:
             temperatures = psutil.sensors_temperatures()
         except Exception as exc:      # AttributeError no Windows, OSError...
-            self._value = None
-            self._source = None
-            self._detail = f'psutil sem sensores de temperatura: {exc}'
-            return None
+            return self._store(None, None, f'psutil sem sensores de temperatura: {exc}')
         if not temperatures:
-            self._value = None
-            self._source = None
-            self._detail = 'nenhum sensor de temperatura exposto pelo sistema'
-            return None
+            return self._store(None, None,
+                               'nenhum sensor de temperatura exposto pelo sistema')
 
         for key in PSUTIL_KEYS:
             entries = temperatures.get(key)
@@ -214,10 +224,8 @@ class CpuTemperature:
                     return self._store(round(float(entry.current), 1),
                                        f'psutil:{key}', f'sensor {key}')
 
-        self._value = None
-        self._source = None
-        self._detail = 'sensores encontrados, mas sem valor de temperatura'
-        return None
+        return self._store(None, None,
+                           'sensores encontrados, mas sem valor de temperatura')
 
     def _read_windows(self):
         now = self._clock()
@@ -227,6 +235,7 @@ class CpuTemperature:
             if now - self._last_attempt < ttl:
                 return self._value
         self._last_attempt = now
+        self._detail = None
 
         try:
             output = self._runner(_WINDOWS_SCRIPT, self.timeout)
@@ -234,15 +243,11 @@ class CpuTemperature:
             output = ''
             self._detail = f'consulta WMI falhou: {exc}'
         value, source, detail = parse_windows_output(output)
-        self._value = value
-        self._source = source
         if value is None:
-            self._detail = (self._detail if 'WMI falhou' in (self._detail or '')
-                            else 'nenhuma fonte de temperatura no Windows; '
-                                 'abra o LibreHardwareMonitor para ler a CPU')
-        else:
-            self._detail = detail
-        return self._value
+            return self._store(None, None,
+                               self._detail or 'nenhuma fonte de temperatura no Windows; '
+                                               'abra o LibreHardwareMonitor para ler a CPU')
+        return self._store(value, source, detail)
 
     def _store(self, value, source, detail):
         self._value = value
@@ -253,14 +258,16 @@ class CpuTemperature:
     # -------------------------------------------------------------- diagnóstico
     @property
     def source(self):
-        return self._source
+        with self._lock:
+            return self._source
 
     def status(self, probe=False):
         """Estado atual sem I/O (ou com uma leitura, se `probe=True`)."""
         if probe:
             self.read()
-        return {
-            'source': self._source,
-            'available': self._value is not None,
-            'detail': self._detail,
-        }
+        with self._lock:
+            return {
+                'source': self._source,
+                'available': self._value is not None,
+                'detail': self._detail,
+            }

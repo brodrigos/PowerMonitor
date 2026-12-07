@@ -76,6 +76,21 @@ class LineParsingTests(unittest.TestCase):
         self.assertEqual(pick_lhm_sensor([('core #1', 50.0), ('package', 68.0)]), 68.0)
 
 
+class PowerShellLayerTests(unittest.TestCase):
+    def test_keeps_stdout_when_exit_code_is_not_zero(self):
+        """O script termina com exit 0, mas uma consulta pode falhar depois."""
+        result = types.SimpleNamespace(returncode=1, stdout='LHM|CPU Package|66.0\n')
+        with mock.patch.object(temperature.shutil, 'which', return_value='powershell'), \
+                mock.patch.object(temperature.subprocess, 'run', return_value=result):
+            reader = CpuTemperature(system='Windows')
+            self.assertEqual(reader.read(), 66.0)
+            self.assertEqual(reader.source, 'lhm')
+
+    def test_script_short_circuits_acpi(self):
+        self.assertIn('if (-not $found)', temperature._WINDOWS_SCRIPT)
+        self.assertIn('exit 0', temperature._WINDOWS_SCRIPT)
+
+
 class PsutilTests(unittest.TestCase):
     def test_reads_coretemp(self):
         fake = {'coretemp': [entry(45.0), entry(52.5)], 'acpitz': [entry(30.0)]}
@@ -111,6 +126,7 @@ class WindowsReaderTests(unittest.TestCase):
             return output
 
         reader = CpuTemperature(system='Windows', runner=runner,
+                                cache_seconds=15.0, retry_seconds=60.0,
                                 clock=clock or (lambda: 0.0))
         return reader, calls
 

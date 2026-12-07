@@ -170,7 +170,7 @@ PowerMonitor/
 │   ├── paths.py             # data/ e recursos quando roda como .exe
 │   └── config_store.py      # configuração única (data/config.json)
 ├── ui/main.py               # interface Tkinter com gráfico
-├── tests/                   # testes do modelo de potência
+├── tests/                   # modelo, histórico, serviço, caminhos e temperatura
 └── data/                    # histórico e configuração (gerados em execução)
 ```
 
