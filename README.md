@@ -56,7 +56,7 @@ Com uma única leitura externa (uma tomada inteligente emprestada, um medidor de
 python main.py --calibrate
 ```
 
-O app mede o modelo em repouso e em carga, pede o valor real em cada ponto e ajusta `AC_final = AC_modelo × escala + offset` por mínimos quadrados (mostrando o R²). O resultado vai para `data/config.json` e passa a valer para CLI, interface e servidor.
+O app mede o modelo em repouso e em carga, pede o valor real em cada ponto e ajusta `AC_final = AC_modelo × escala + offset` por mínimos quadrados (mostrando o R²). O resultado vai para `data/config.json` e passa a valer para CLI, interface e servidor (o serviço lê a configuração ao iniciar: reinicie-o com `restart` para aplicar uma mudança feita com ele no ar).
 
 Também dá para ajustar à mão em **Configurações**: TDP da CPU/GPU, potência e selo da fonte, monitor e os coeficientes de calibração. O TDP da CPU é o parâmetro que mais muda o resultado.
 
@@ -105,9 +105,9 @@ python service_windows.py debug    :: primeiro plano, útil para ver o erro no c
 
 Se o serviço não subir, o motivo fica em `data\logs\service.log` e no Visualizador de Eventos (origem `PowerMonitorService`). O comando `status` retorna código 0 apenas quando o serviço está realmente em execução (parado ou inexistente devolve erro), o que permite usar em scripts.
 
-O desinstalador remove o serviço e o programa, mas **preserva `data\`** (histórico e configuração). No instalador `.exe`, a interface e o serviço compartilham a mesma pasta de dados (`{app}\data`, via `POWERMONITOR_DATA_DIR`), então TDP, calibração e histórico configurados na GUI valem também para o serviço.
+O desinstalador remove o serviço e o programa, mas **preserva `data\`** (histórico e configuração). No instalador `.exe`, a interface e o serviço compartilham a mesma pasta de dados (`{app}\data`, indicada em `{app}\service\data_dir.txt`), então TDP, calibração e histórico configurados na GUI valem também para o serviço. Como os dois podem salvar ao mesmo tempo, o histórico é mesclado por `timestamp` (com lock de arquivo) em vez de um sobrescrever o outro.
 
-Host e porta do serviço vêm de `data/config.json` (`"web": {"host": "0.0.0.0", "port": 8080}`), graváveis no próprio comando: `PowerMonitorService.exe install --host 0.0.0.0 --port 8080`. As variáveis `POWERMONITOR_HOST` e `POWERMONITOR_PORT` têm precedência. O padrão é `127.0.0.1:9090`, válido só nesta máquina — a API não tem autenticação. Logs em `data/logs/service.log`, ao lado do executável.
+Host e porta do serviço vêm de `data/config.json` (`"web": {"host": "0.0.0.0", "port": 8080}`), graváveis no próprio comando: `PowerMonitorService.exe install --host 0.0.0.0 --port 8080`. As variáveis `POWERMONITOR_HOST` e `POWERMONITOR_PORT` têm precedência. O padrão é `127.0.0.1:9090`, válido só nesta máquina — a API não tem autenticação. Logs em `data/logs/service.log` (no instalador `.exe`, `{app}\data\logs\service.log`).
 
 ### Instalador
 

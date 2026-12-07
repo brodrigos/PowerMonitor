@@ -52,7 +52,29 @@ def data_dir():
     override = os.environ.get('POWERMONITOR_DATA_DIR')
     if override:
         return override
+    marcador = _data_dir_marker()
+    if marcador:
+        return marcador
     return os.path.join(app_dir(), 'data')
+
+
+def _data_dir_marker():
+    r"""Lê `data_dir.txt` (gravado pelo instalador) ao lado do executável.
+
+    O serviço do Windows fica em `{app}\service`, mas deve usar o mesmo
+    `{app}\data` da interface. O instalador escreve essa pasta neste arquivo
+    [dados]/pasta=..., e a ausência do arquivo mantém o padrão (instalação
+    portátil, código-fonte).
+    """
+    caminho = os.path.join(app_dir(), 'data_dir.txt')
+    try:
+        with open(caminho, 'r', encoding='utf-8') as handle:
+            for linha in handle:
+                if linha.strip().lower().startswith('pasta='):
+                    return linha.split('=', 1)[1].strip().strip('"') or None
+    except OSError:
+        return None
+    return None
 
 
 def data_file(name):

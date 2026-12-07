@@ -15,9 +15,11 @@ usam `get_history()`/`get_statistics()`, que devolvem cópias.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import platform
+import tempfile
 import threading
 import time
 from datetime import datetime
@@ -28,6 +30,46 @@ from modules.alert_system import AlertSystem
 from modules.paths import data_file
 from modules.power_model import PowerModel, guess_gpu_tdp
 from modules.sensors import SensorHub
+
+@contextlib.contextmanager
+def _file_lock(path):
+    """Lock entre processos para o arquivo de histórico (GUI + serviço)."""
+    handle = open(path + '.lock', 'a+')
+    try:
+        if os.name == 'nt':
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            if os.name == 'nt':
+                handle.seek(0)
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            handle.close()
+
+
+def _merge_records(mine, disk, max_records):
+    """União por `timestamp` + conteúdo, mantendo ordem cronológica."""
+    def key(record):
+        return json.dumps(record, sort_keys=True, separators=(',', ':'))
+
+    merged = {}
+    for record in list(disk) + list(mine):
+        merged.setdefault(key(record), record)
+    ordered = sorted(merged.values(),
+                     key=lambda r: (str(r.get('timestamp') or ''),
+                                    key(r)))
+    return ordered[-max_records:]
+
 
 DEFAULT_CONFIG = {
     'sample_interval': 3,
@@ -221,6 +263,7 @@ class PowerMonitor:
         self._last_record = None
         self._last_disk = None
         self._samples_since_save = 0
+        self._disk_energy_kwh = None
         self.last_error = None
 
         self.sensor = SensorHub()
@@ -258,22 +301,65 @@ class PowerMonitor:
         if len(self.history) > max_records:
             self.history = self.history[-max_records:]
         self._last_record = self.history[-1] if self.history else None
+        self._disk_energy_kwh = self.energy_kwh
+
+    def _read_disk_records(self, path):
+        """Lê de novo o arquivo no disco; guarda energia e marca para o merge."""
+        try:
+            with open(path, 'r', encoding='utf-8') as handle:
+                payload = json.load(handle)
+        except (OSError, json.JSONDecodeError):
+            return []
+        if isinstance(payload, dict):
+            self._disk_energy_kwh = float(payload.get('energy_kwh') or 0.0)
+            records = payload.get('records') or []
+        else:
+            records = payload if isinstance(payload, list) else []
+        return [r for r in records if isinstance(r, dict)]
 
     def _save_history(self):
+        """Grava o histórico preservando o que outro processo escreveu.
+
+        A interface e o serviço do Windows podem apontar para a mesma pasta
+        (`POWERMONITOR_DATA_DIR`). Cada um tem a sua cópia em memória, então
+        salvar por cima apagaria as amostras do outro; aqui relemos o arquivo
+        sob um lock de arquivo e mesclamos por `timestamp` antes de trocar.
+        """
         path = self.config['storage_file']
+        max_records = int(self.config['max_records'])
         try:
             self._ensure_storage_dir()
             with self.lock:
+                records = list(self.history[-max_records:])
+                energy = self.energy_kwh
+
+            with _file_lock(path):
+                disk = self._read_disk_records(path)
+                if disk:
+                    records = _merge_records(records, disk, max_records)
+                energy = max(energy, self._disk_energy_kwh or 0.0)
                 payload = {
                     'version': 2,
                     'saved_at': datetime.now().isoformat(timespec='seconds'),
-                    'energy_kwh': round(self.energy_kwh, 6),
-                    'records': self.history[-int(self.config['max_records']):],
+                    'energy_kwh': round(energy, 6),
+                    'records': records,
                 }
-            temporary = f'{path}.tmp'
-            with open(temporary, 'w', encoding='utf-8') as handle:
-                json.dump(payload, handle, separators=(',', ':'))
-            os.replace(temporary, path)   # escrita atômica: nunca deixa JSON pela metade
+                descriptor, temporary = tempfile.mkstemp(
+                    prefix=os.path.basename(path) + '.', suffix='.tmp',
+                    dir=os.path.dirname(path) or '.')
+                try:
+                    with os.fdopen(descriptor, 'w', encoding='utf-8') as handle:
+                        json.dump(payload, handle, separators=(',', ':'))
+                    os.replace(temporary, path)   # atômico: nunca deixa JSON pela metade
+                except BaseException:
+                    try:
+                        os.unlink(temporary)
+                    except OSError:
+                        pass
+                    raise
+            with self.lock:
+                self.history = records
+                self.energy_kwh = energy
             self._samples_since_save = 0
         except OSError as exc:
             self.last_error = f'Erro ao salvar histórico: {exc}'

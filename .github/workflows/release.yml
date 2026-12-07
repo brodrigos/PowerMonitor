@@ -99,7 +99,8 @@ jobs:
             try {
               $response = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:9090/api/stats" -TimeoutSec 5
               if ($response.StatusCode -eq 200) { $ok = $true; break }
-            } catch { Start-Sleep -Seconds 2 }
+            } catch { }
+            Start-Sleep -Seconds 2
           }
           if (-not $ok) { throw "a API não respondeu em http://127.0.0.1:9090/api/stats" }
           $response.Content
@@ -107,6 +108,13 @@ jobs:
           $log = "dist\PowerMonitorService\data\logs\service.log"
           if (-not (Test-Path $log)) { throw "o serviço não escreveu $log" }
           Get-Content $log
+
+          & $exe restart
+          if ($LASTEXITCODE -ne 0) { throw "restart falhou ($LASTEXITCODE)" }
+          & $exe status
+          if ($LASTEXITCODE -ne 0) { throw "status != 0 depois do restart" }
+          $again = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:9090/api/stats" -TimeoutSec 10
+          if ($again.StatusCode -ne 200) { throw "a API não voltou depois do restart" }
 
       - name: Parar e remover o serviço
         if: always()
@@ -117,3 +125,33 @@ jobs:
             & $exe stop
             & $exe remove
           }
+
+      - name: Serviço a partir do código-fonte (fluxo do instalar.bat)
+        # O relato original veio deste caminho: Python + pywin32, sem .exe.
+        shell: pwsh
+        run: |
+          python service_windows.py install
+          if ($LASTEXITCODE -ne 0) { throw "install (fonte) falhou ($LASTEXITCODE)" }
+          python service_windows.py start
+          if ($LASTEXITCODE -ne 0) { throw "start (fonte) falhou ($LASTEXITCODE)" }
+          python service_windows.py status
+          if ($LASTEXITCODE -ne 0) { throw "status (fonte) != 0: o serviço não está em execução" }
+
+          $ok = $false
+          for ($i = 0; $i -lt 15; $i++) {
+            try {
+              $response = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:9090/api/stats" -TimeoutSec 5
+              if ($response.StatusCode -eq 200) { $ok = $true; break }
+            } catch { }
+            Start-Sleep -Seconds 2
+          }
+          if (-not $ok) { throw "a API não respondeu (serviço a partir do fonte)" }
+          $response.Content
+
+      - name: Remover o serviço instalado a partir do fonte
+        if: always()
+        shell: pwsh
+        run: |
+          python service_windows.py stop
+          python service_windows.py remove
+          Get-Content "data\logs\service.log" -ErrorAction SilentlyContinue

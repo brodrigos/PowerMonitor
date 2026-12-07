@@ -105,6 +105,7 @@ class ServiceWindowsTests(unittest.TestCase):
     def test_install_manda_opcoes_antes_do_comando(self):
         module, calls = self.load_service()
         module.is_admin = lambda: True
+        module._service_state = lambda: None      # ainda não instalado
         module.store_web_settings = lambda host, port: calls.setdefault('config', []).append((host, port))
 
         self.assertEqual(module.main(['install', '--host', '0.0.0.0', '--port', '8080']), 0)
@@ -122,6 +123,19 @@ class ServiceWindowsTests(unittest.TestCase):
 
         self.assertEqual(calls['argv'][0][1:],
                          ['--wait', str(module.START_TIMEOUT_SECONDS), 'start'])
+
+    def test_install_com_servico_ja_instalado_nao_reinstala(self):
+        # Atualização: o serviço já aponta para este executável; reinstalar
+        # geraria ERROR_SERVICE_EXISTS e um falso erro no instalador.
+        module, _ = self.load_service()
+        module.is_admin = lambda: True
+        module._service_state = lambda: 4
+        calls = {'argv': []}
+        module._run = lambda arguments: calls['argv'].append(arguments) or 7
+        module.store_web_settings = lambda host=None, port=None: None
+
+        self.assertEqual(module.main(['install']), 0)
+        self.assertEqual(calls['argv'], [])
 
     def test_start_nao_falha_quando_o_wait_estoura_mas_o_servico_subiu(self):
         # Sequência: parado na checagem inicial, em execução na rechecagem.

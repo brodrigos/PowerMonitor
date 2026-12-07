@@ -2,8 +2,10 @@
 
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -31,6 +33,29 @@ class DataDirTests(unittest.TestCase):
         os.environ['POWERMONITOR_DATA_DIR'] = ''
 
         self.assertEqual(paths.data_dir(), os.path.join(paths.app_dir(), 'data'))
+
+    def test_marcador_do_instalador_define_a_pasta_de_dados(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / 'data_dir.txt').write_text(
+                '[dados]\npasta=C:\\Program Files\\PowerMonitor\\data\n',
+                encoding='utf-8')
+            with mock.patch.object(paths, 'app_dir', return_value=directory):
+                self.assertEqual(paths.data_dir(),
+                                 'C:\\Program Files\\PowerMonitor\\data')
+
+    def test_marcador_sem_pasta_cai_no_padrao(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / 'data_dir.txt').write_text('[dados]\n', encoding='utf-8')
+            with mock.patch.object(paths, 'app_dir', return_value=directory):
+                self.assertEqual(paths.data_dir(), os.path.join(directory, 'data'))
+
+    def test_variavel_de_ambiente_tem_precedencia_sobre_o_marcador(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / 'data_dir.txt').write_text(
+                '[dados]\npasta=/do/instalador\n', encoding='utf-8')
+            os.environ['POWERMONITOR_DATA_DIR'] = '/do/ambiente'
+            with mock.patch.object(paths, 'app_dir', return_value=directory):
+                self.assertEqual(paths.data_dir(), '/do/ambiente')
 
 
 class ResourceDirTests(unittest.TestCase):

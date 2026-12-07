@@ -10,7 +10,7 @@
 ;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\PowerMonitor.iss
 
 #define AppName "PowerMonitor Pro"
-#define AppVersion "1.0.4"
+#define AppVersion "1.0.5"
 #define AppPublisher "brodrigos"
 #define AppUrl "https://github.com/brodrigos/PowerMonitor"
 
@@ -49,7 +49,12 @@ Source: "..\dist\PowerMonitorService\*"; DestDir: "{app}\service"; Flags: ignore
 ; Arquivos de Programas.
 [Dirs]
 Name: "{app}\data"; Permissions: users-modify
-Name: "{app}\service\data"; Permissions: users-modify
+
+; O serviço roda em {app}\service e, sem isto, gravaria em service\data: a
+; configuração/histórico da interface não valeria para ele. O arquivo é lido
+; por modules/paths.py (POWERMONITOR_DATA_DIR tem precedência).
+[INI]
+Filename: "{app}\service\data_dir.txt"; Section: "dados"; Key: "pasta"; String: "{app}\data"; Tasks: servico
 
 [Icons]
 Name: "{group}\PowerMonitor"; Filename: "{app}\PowerMonitor.exe"
@@ -61,13 +66,23 @@ Name: "{autodesktop}\PowerMonitor"; Filename: "{app}\PowerMonitor.exe"; Tasks: d
 
 [Run]
 Filename: "{app}\service\PowerMonitorService.exe"; Parameters: "install"; Flags: runhidden waituntilterminated; Tasks: servico; StatusMsg: "Instalando o serviço do Windows..."
-; O serviço fica em {app}\service; sem isso ele gravaria em service\data e a
-; configuração/histórico da interface não valeria para ele.
-Filename: "{sys}\reg.exe"; Parameters: "add ""HKLM\SYSTEM\CurrentControlSet\Services\PowerMonitorService"" /v Environment /t REG_MULTI_SZ /d ""POWERMONITOR_DATA_DIR={app}\data"" /f"; Flags: runhidden waituntilterminated; Tasks: servico; StatusMsg: "Apontando o serviço para a mesma pasta de dados da interface..."
 Filename: "{app}\service\PowerMonitorService.exe"; Parameters: "start"; Flags: runhidden waituntilterminated; Tasks: servico; StatusMsg: "Iniciando o serviço..."
 Filename: "{app}\PowerMonitor.exe"; Description: "Abrir o {#AppName} agora"; Flags: nowait postinstall skipifsilent
 
 [Code]
+{ Numa atualização o serviço está rodando e os arquivos vão ser
+  sobrescritos: parar antes evita falha de cópia e garante que ele suba de
+  novo já com o executável novo. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  if FileExists(ExpandConstant('{app}\service\PowerMonitorService.exe')) then
+    Exec(ExpandConstant('{app}\service\PowerMonitorService.exe'), 'stop', '',
+         SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Result := '';
+end;
+
 { O servico pode ser criado e morrer logo depois (porta ocupada, import).
   Sem esta checagem o instalador terminaria dizendo que deu tudo certo. }
 function ServiceIsRunning: Boolean;
@@ -92,7 +107,7 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if (CurStep = ssPostInstall) and WizardIsTaskSelected('servico') and not ServiceIsRunning then
     MsgBox('O servico foi instalado mas nao esta em execucao: o dashboard nao vai responder.' + #13#10 +
-           'Veja ' + ExpandConstant('{app}\service\data\logs\service.log') + ' e rode' + #13#10 +
+           'Veja ' + ExpandConstant('{app}\data\logs\service.log') + ' e rode' + #13#10 +
            '"PowerMonitorService.exe debug" num prompt como Administrador.',
            mbError, MB_OK);
 end;

@@ -310,6 +310,11 @@ def main(argv=None):
             print(_admin_hint())
             return 1
         store_web_settings(options.host, options.port)
+        if _service_state() is not None:
+            # Atualização: o serviço já aponta para este executável (mesmo
+            # caminho), então reinstalar só geraria ERROR_SERVICE_EXISTS.
+            print(f'{SERVICE_NAME}: já instalado (atualizando o executável)')
+            return 0
         # opções antes do comando: exigência do getopt usado pelo pywin32
         return _run(['--startup', options.startup, 'install'])
 
@@ -323,7 +328,7 @@ def main(argv=None):
         return _service_status()
 
     if action in SERVICE_COMMANDS:
-        if action in ADMIN_COMMANDS and not is_admin():
+        if not is_admin():
             print(_admin_hint())
             return 1
         return _run([action])
