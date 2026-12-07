@@ -54,7 +54,8 @@ foreach ($ns in @('root/LibreHardwareMonitor', 'root/OpenHardwareMonitor')) {
   $found = $false
   foreach ($sensor in $sensors) {
     if ($sensor.SensorType -eq 'Temperature' -and $null -ne $sensor.Value) {
-      'LHM|' + $sensor.Name + '|' + $sensor.Value
+      $value = $sensor.Value.ToString([System.Globalization.CultureInfo]::InvariantCulture)
+      'LHM|' + $sensor.Name + '|' + $value
       $found = $true
     }
   }
@@ -63,7 +64,8 @@ foreach ($ns in @('root/LibreHardwareMonitor', 'root/OpenHardwareMonitor')) {
 $zones = @(Get-CimInstance -Namespace root/WMI -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue)
 foreach ($zone in $zones) {
   if ($null -ne $zone.CurrentTemperature) {
-    'ACPI|' + $zone.InstanceName + '|' + $zone.CurrentTemperature
+    $value = $zone.CurrentTemperature.ToString([System.Globalization.CultureInfo]::InvariantCulture)
+    'ACPI|' + $zone.InstanceName + '|' + $value
   }
 }
 """.strip()
