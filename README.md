@@ -116,10 +116,11 @@ A temperatura aparece no cartão **Temperatura**, na tabela do histórico e na A
 | Sistema | Fonte | Observação |
 |---|---|---|
 | Linux/macOS | `psutil.sensors_temperatures()` (`coretemp`, `k10temp`, `zenpower`, ...) | depende de o driver do kernel expor os sensores |
-| Windows com monitor de hardware aberto | LibreHardwareMonitor/OpenHardwareMonitor via WMI (`root\LibreHardwareMonitor`) | é a temperatura real do pacote da CPU |
-| Windows sem ele | `MSAcpi_ThermalZoneTemperature` (`root\WMI`), consultado por PowerShell/CIM | existe por padrão, mas em muitas placas é a zona térmica do gabinete, não o die da CPU |
+| Windows com LibreHardwareMonitor **0.9.5+** | servidor web do LHM: `http://127.0.0.1:8085/data.json` | leitura real do pacote da CPU; ligue em **Options > Remote web server > Run** (vem desligado) |
+| Windows com LHM **até 0.9.4** ou OpenHardwareMonitor | WMI `root\LibreHardwareMonitor` / `root\OpenHardwareMonitor` | o LHM removeu o provider WMI na 0.9.5 |
+| Windows sem monitor de hardware | `MSAcpi_ThermalZoneTemperature` (`root\WMI`), consultado por PowerShell/CIM | existe por padrão, mas em muitas placas é a zona térmica do gabinete, não o die da CPU |
 
-O `psutil` não implementa `sensors_temperatures()` no Windows (só Linux, macOS e FreeBSD): a versão anterior caía no `except` e gravava `cpu_temp: null` em todas as amostras. Para a leitura exata do processador no Windows, abra o [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) como administrador — o app detecta o WMI dele sozinho, sem configuração. Sem nenhuma fonte, o dashboard mostra `N/A` em vez de inventar um número.
+O `psutil` não implementa `sensors_temperatures()` no Windows (só Linux, macOS e FreeBSD): a versão anterior caía no `except` e gravava `cpu_temp: null` em todas as amostras. Para a leitura exata do processador no Windows, abra o [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) como administrador e ligue o servidor web em **Options > Remote web server > Run** — o app lê o `data.json` sozinho. Sem nenhuma fonte, o dashboard mostra `N/A` em vez de inventar um número.
 
 Para conferir qual fonte está em uso: `python main.py --once` mostra `cpu_temp` e `cpu_temp_fonte`; `GET /api/info` traz o mesmo diagnóstico em `temperature`.
 
@@ -178,7 +179,7 @@ PowerMonitor/
 
 - Placa-mãe, RAM e fans usam valores típicos, não sensores (a maioria das placas não expõe esses dados ao SO).
 - Em Windows não há RAPL: a potência da CPU é modelada pelo TDP. GPUs NVIDIA continuam medidas via NVML.
-- A temperatura no Windows vem do LibreHardwareMonitor (quando aberto) ou do ACPI; a zona ACPI pode representar a placa-mãe e não o die da CPU, e algumas máquinas não a expõem.
+- A temperatura no Windows vem do servidor web do LibreHardwareMonitor (quando ligado) ou do ACPI; o LHM 0.9.5+ não publica mais no WMI, e a zona ACPI pode representar a placa-mãe e não o die da CPU (algumas máquinas não a expõem).
 - Perdas de VRM, RGB, USB e watercooler customizado entram como `peripherals_watts` (Configurações).
 - Em notebook com bateria, a potência é calculada sem perdas de fonte e sem perdas de carga da bateria.
 - Buracos de coleta (app fechado, suspensão) não geram energia — o kWh acumulado é a soma das amostras reais.

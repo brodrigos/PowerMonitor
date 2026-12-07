@@ -6,30 +6,36 @@ Windows a função nem é definida, então `_cpu_temperature()` caía no `except
 gravava `None` em todas as amostras — era por isso que a temperatura não
 aparecia no dashboard.
 
-Aqui a leitura tem dois caminhos:
+Fontes, em ordem:
 
 - Linux/macOS: psutil (`coretemp`, `k10temp`, `zenpower`, ...), como antes;
-- Windows: WMI. Primeiro o namespace de um monitor de hardware aberto
-  (LibreHardwareMonitor/OpenHardwareMonitor), que é a única fonte com a
-  temperatura real do pacote da CPU; se ele não estiver rodando, cai para
-  `MSAcpi_ThermalZoneTemperature` (`root\\WMI`), que existe por padrão mas em
-  muitas placas representa a zona térmica do gabinete, não o die da CPU.
+- Windows, LibreHardwareMonitor 0.9.5+: `http://127.0.0.1:8085/data.json`. O
+  LHM removeu o provider WMI na 0.9.5; hoje o servidor web (Options > Remote
+  web server > Run) é o caminho suportado e o único com a temperatura real do
+  pacote da CPU;
+- Windows, LibreHardwareMonitor <= 0.9.4 ou OpenHardwareMonitor: WMI
+  `root\\LibreHardwareMonitor` / `root\\OpenHardwareMonitor`;
+- Windows sem monitor de hardware: `MSAcpi_ThermalZoneTemperature`
+  (`root\\WMI`), que existe por padrão mas em muitas placas representa a zona
+  térmica do gabinete, não o die da CPU.
 
-As consultas no Windows usam PowerShell/CIM (`Get-CimInstance`), presente em
-qualquer Windows suportado, sem instalar mais nada. Cada chamada sobe um
-processo e pode levar de um a três segundos; por isso o valor é cacheado por
-`WINDOWS_CACHE_SECONDS` (as amostras entre duas leituras reaproveitam o último
-valor) e uma fonte ausente só é procurada de novo depois de
-`WINDOWS_RETRY_SECONDS`.
+O HTTP é lido direto em Python (rápido); as consultas WMI usam PowerShell/CIM,
+presentes em qualquer Windows suportado, sem instalar nada. Cada chamada ao
+PowerShell sobe um processo e pode levar segundos; por isso o resultado é
+cacheado por `WINDOWS_CACHE_SECONDS` e uma fonte ausente só é procurada de
+novo depois de `WINDOWS_RETRY_SECONDS`.
 """
 
 from __future__ import annotations
 
+import json
 import platform
+import re
 import shutil
 import subprocess
 import threading
 import time
+import urllib.request
 
 import psutil
 
@@ -40,18 +46,21 @@ PSUTIL_KEYS = ('coretemp', 'k10temp', 'zenpower', 'cpu_thermal', 'acpitz')
 MIN_CELSIUS = 0.0
 MAX_CELSIUS = 130.0
 
-# No Windows cada leitura sobe um processo do PowerShell; a temperatura muda
+LHM_HTTP_URL = 'http://127.0.0.1:8085/data.json'
+LHM_HTTP_TIMEOUT = 2.0
+
+# No Windows a consulta WMI sobe um processo do PowerShell; a temperatura muda
 # devagar, então 60 s não atrasam o dashboard e evitam gastar CPU à toa.
 WINDOWS_CACHE_SECONDS = 60.0
 # Fonte ausente é reconsultada de vez em quando, para pegar o caso de o
 # LibreHardwareMonitor ter sido aberto depois do app.
 WINDOWS_RETRY_SECONDS = 120.0
 
-# `Sensor` do LibreHardwareMonitor/OpenHardwareMonitor. O script para no
-# primeiro namespace que tiver temperatura de CPU; a ACPI só é consultada se
-# nenhum monitor de hardware estiver aberto. Cada consulta tem o seu try/catch
-# e o script termina com `exit 0`: uma fonte indisponível não pode apagar o
-# resultado da outra nem derrubar a leitura inteira.
+# `Sensor` do LibreHardwareMonitor/OpenHardwareMonitor (WMI, versões antigas).
+# O script para no primeiro namespace que tiver temperatura de CPU; a ACPI só é
+# consultada se nenhum monitor de hardware estiver aberto. Cada consulta tem o
+# seu try/catch e o script termina com `exit 0`: uma fonte indisponível não pode
+# apagar o resultado da outra nem derrubar a leitura inteira.
 _WINDOWS_SCRIPT = """
 $ErrorActionPreference = 'SilentlyContinue'
 $found = $false
@@ -99,6 +108,21 @@ def _plausible(celsius):
     return celsius is not None and MIN_CELSIUS < float(celsius) < MAX_CELSIUS
 
 
+def parse_lhm_value(raw):
+    """Valor do LHM: número (0.9.7+) ou texto localizado ("45,0 °C")."""
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        value = float(raw)
+    else:
+        text = str(raw or '').replace(',', '.')
+        match = re.search(r'[-+]?\d+(?:\.\d+)?', text)
+        if not match:
+            return None
+        value = float(match.group(0))
+    return round(value, 1) if _plausible(value) else None
+
+
 def pick_lhm_sensor(entries):
     """Escolhe a temperatura da CPU dentre os sensores do LibreHardwareMonitor.
 
@@ -124,6 +148,71 @@ def pick_lhm_sensor(entries):
         if matches:
             return round(max(matches), 1)
     return round(max(value for _, value in cpu_entries), 1)
+
+
+def parse_lhm_data(payload):
+    """Temperatura da CPU no `data.json` do LibreHardwareMonitor/OHM.
+
+    A árvore é `Text`/`Value`/`Children`; o `SensorId` (`/amdcpu/0/...`,
+    `/gpu-nvidia/0/...`) diz a que hardware o sensor pertence. O valor mudou de
+    texto localizado com unidade (até a 0.9.6) para número depois; os dois
+    formatos são aceitos.
+    """
+    cpu_entries = []
+    other_entries = []
+    has_sensor_ids = False
+
+    def walk(node, ancestors):
+        nonlocal has_sensor_ids
+        if not isinstance(node, dict):
+            return
+        children = node.get('Children') or []
+        if children:
+            for child in children:
+                walk(child, ancestors + [str(node.get('Text') or '')])
+            return
+
+        sensor_type = str(node.get('Type') or '')
+        if sensor_type and sensor_type != 'Temperature':
+            return
+        value = parse_lhm_value(node.get('Value'))
+        if value is None:
+            return
+
+        sensor_id = str(node.get('SensorId') or node.get('HardwareId') or '').lower()
+        if sensor_id:
+            has_sensor_ids = True
+            if any(hint in sensor_id for hint in
+                   ('gpu', 'hdd', 'nvme', 'ssd', 'battery', 'psu', 'ram', 'network')):
+                return
+
+        name = str(node.get('Text') or '')
+        in_cpu_group = 'cpu' in sensor_id or any(
+            ancestor and 'cpu' in ancestor.lower() for ancestor in ancestors)
+        (cpu_entries if in_cpu_group else other_entries).append((name, value))
+
+    walk(payload, [])
+    value = pick_lhm_sensor(cpu_entries)
+    if value is not None:
+        return value
+    # Sem SensorId (OpenHardwareMonitor antigo) não dá para classificar; aí
+    # vale o nome do sensor, que `pick_lhm_sensor` filtra por CPU/GPU.
+    if not has_sensor_ids:
+        return pick_lhm_sensor(other_entries)
+    return None
+
+
+def _fetch_lhm_http(timeout=LHM_HTTP_TIMEOUT):
+    """Lê a árvore de sensores do servidor web local do LHM (opt-in)."""
+    try:
+        with urllib.request.urlopen(LHM_HTTP_URL, timeout=timeout) as response:
+            raw = response.read(2_000_000)
+        payload = json.loads(raw.decode('utf-8', 'replace'))
+    except Exception:      # servidor desligado, timeout, JSON inválido...
+        return None
+    if not isinstance(payload, dict):
+        return None
+    return parse_lhm_data(payload)
 
 
 def parse_windows_output(text):
@@ -181,12 +270,15 @@ class CpuTemperature:
 
     def __init__(self, cache_seconds=WINDOWS_CACHE_SECONDS,
                  retry_seconds=WINDOWS_RETRY_SECONDS, timeout=10.0,
-                 system=None, runner=None, clock=None):
+                 http_timeout=LHM_HTTP_TIMEOUT, system=None, runner=None,
+                 http_reader=None, clock=None):
         self.cache_seconds = cache_seconds
         self.retry_seconds = retry_seconds
         self.timeout = timeout
+        self.http_timeout = http_timeout
         self._system = system or platform.system()
         self._runner = runner or _run_powershell
+        self._http_reader = http_reader or _fetch_lhm_http
         self._clock = clock or time.monotonic
         self._lock = threading.RLock()
         self._value = None
@@ -237,16 +329,27 @@ class CpuTemperature:
         self._last_attempt = now
         self._detail = None
 
+        # 1) servidor web do LHM 0.9.5+ (rápido, sem PowerShell)
+        try:
+            value = self._http_reader(self.http_timeout)
+        except Exception:      # leitor injetado/teste; nunca derruba a coleta
+            value = None
+        if value is not None:
+            return self._store(round(float(value), 1), 'lhm',
+                               'LibreHardwareMonitor (HTTP :8085)')
+
+        # 2) WMI do LHM <= 0.9.4 / OpenHardwareMonitor e 3) ACPI
         try:
             output = self._runner(_WINDOWS_SCRIPT, self.timeout)
-        except Exception as exc:      # subprocess estourado, runner de teste...
+        except Exception as exc:
             output = ''
             self._detail = f'consulta WMI falhou: {exc}'
         value, source, detail = parse_windows_output(output)
         if value is None:
             return self._store(None, None,
                                self._detail or 'nenhuma fonte de temperatura no Windows; '
-                                               'abra o LibreHardwareMonitor para ler a CPU')
+                                               'abra o LibreHardwareMonitor com o servidor '
+                                               'web ligado para ler a CPU')
         return self._store(value, source, detail)
 
     def _store(self, value, source, detail):
@@ -258,16 +361,16 @@ class CpuTemperature:
     # -------------------------------------------------------------- diagnóstico
     @property
     def source(self):
-        with self._lock:
-            return self._source
+        # Leitura sem lock: `get_statistics()` roda a cada 3 s e não pode
+        # esperar os segundos que uma consulta WMI leva.
+        return self._source
 
     def status(self, probe=False):
         """Estado atual sem I/O (ou com uma leitura, se `probe=True`)."""
         if probe:
             self.read()
-        with self._lock:
-            return {
-                'source': self._source,
-                'available': self._value is not None,
-                'detail': self._detail,
-            }
+        return {
+            'source': self._source,
+            'available': self._value is not None,
+            'detail': self._detail,
+        }

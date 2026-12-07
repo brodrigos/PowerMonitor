@@ -695,7 +695,7 @@ class PowerMonitor:
             'notes': self.profile.get('notes', []),
             'calibration': dict(self.model.calibration),
             'sources': self.sensor.status(),
-            'temperature': self.temperature.status(probe=True),
+            'temperature': self.temperature.status(),
             'psu_efficiency_at_50': self.model.profile['psu'],
             'last_error': self.last_error,
         }

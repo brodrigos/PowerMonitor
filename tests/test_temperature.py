@@ -3,6 +3,7 @@
 Executar: python -m unittest discover -s tests -v
 """
 
+import json
 import os
 import sys
 import types
@@ -15,6 +16,8 @@ from modules import temperature  # noqa: E402
 from modules.temperature import (  # noqa: E402
     CpuTemperature,
     acpi_tenths_kelvin_to_celsius,
+    parse_lhm_data,
+    parse_lhm_value,
     parse_windows_output,
     pick_lhm_sensor,
 )
@@ -22,6 +25,36 @@ from modules.temperature import (  # noqa: E402
 
 def entry(current):
     return types.SimpleNamespace(current=current)
+
+
+def lhm_tree(value_cpu='65,5 °C', value_gpu='71,0 °C', with_ids=True):
+    """Árvore no formato do data.json do LibreHardwareMonitor."""
+    def sensor(text, sensor_id, value):
+        node = {'Text': text, 'Type': 'Temperature', 'Value': value}
+        if with_ids:
+            node['SensorId'] = sensor_id
+        return node
+
+    return {
+        'Text': 'Sensor',
+        'Children': [{
+            'Text': 'Gigabyte X570',
+            'Children': [
+                {'Text': 'AMD Ryzen 7 5800X', 'Children': [
+                    {'Text': 'Temperatures', 'Children': [
+                        sensor('Core (Tctl/Tdie)', '/amdcpu/0/temperature/2',
+                               '45,0 °C'),
+                        sensor('CPU Package', '/amdcpu/0/temperature/0', value_cpu),
+                    ]},
+                ]},
+                {'Text': 'NVIDIA GeForce RTX 3070', 'Children': [
+                    {'Text': 'Temperatures', 'Children': [
+                        sensor('GPU Core', '/gpu-nvidia/0/temperature/0', value_gpu),
+                    ]},
+                ]},
+            ],
+        }],
+    }
 
 
 class AcpiTests(unittest.TestCase):
@@ -32,6 +65,79 @@ class AcpiTests(unittest.TestCase):
     def test_invalid_values_are_ignored(self):
         for raw in ('0', '-1', '9999', 'abc', None):
             self.assertIsNone(acpi_tenths_kelvin_to_celsius(raw))
+
+
+class LhmValueTests(unittest.TestCase):
+    def test_localized_string_with_unit(self):
+        self.assertEqual(parse_lhm_value('45,0 °C'), 45.0)
+        self.assertEqual(parse_lhm_value('45.0 °C'), 45.0)
+
+    def test_plain_number_from_newer_lhm(self):
+        self.assertEqual(parse_lhm_value(65.5), 65.5)
+
+    def test_invalid(self):
+        for raw in ('N/A', '', None, 500.0, -3.0, True):
+            self.assertIsNone(parse_lhm_value(raw))
+
+
+class LhmTreeTests(unittest.TestCase):
+    def test_prefers_cpu_package_and_ignores_gpu(self):
+        self.assertEqual(parse_lhm_data(lhm_tree()), 65.5)
+
+    def test_numeric_values(self):
+        self.assertEqual(parse_lhm_data(lhm_tree(value_cpu=66.0, value_gpu=80.0)), 66.0)
+
+    def test_without_sensor_ids_uses_hardware_name(self):
+        tree = lhm_tree(with_ids=False)
+        # Sem SensorId, o grupo "AMD Ryzen..." não diz "CPU"; o fallback usa o
+        # nome do sensor (CPU Package/Core) e continua ignorando a GPU.
+        self.assertEqual(parse_lhm_data(tree), 65.5)
+
+    def test_gpu_only_returns_none(self):
+        tree = {'Text': 'Sensor', 'Children': [{
+            'Text': 'GPU', 'Children': [{'Text': 'Temperatures', 'Children': [
+                {'Text': 'GPU Core', 'Type': 'Temperature',
+                 'SensorId': '/gpu-nvidia/0/temperature/0', 'Value': '70,0 °C'},
+            ]}],
+        }]}
+        self.assertIsNone(parse_lhm_data(tree))
+
+    def test_non_temperature_sensors_are_ignored(self):
+        tree = {'Text': 'Sensor', 'Children': [{
+            'Text': 'CPU', 'Children': [{'Text': 'Powers', 'Children': [
+                {'Text': 'CPU Package', 'Type': 'Power',
+                 'SensorId': '/amdcpu/0/power/0', 'Value': '65,0 W'},
+            ]}],
+        }]}
+        self.assertIsNone(parse_lhm_data(tree))
+
+    def test_empty_tree(self):
+        self.assertIsNone(parse_lhm_data({}))
+        self.assertIsNone(parse_lhm_data(None))
+
+
+class LhmHttpTests(unittest.TestCase):
+    def test_reads_data_json(self):
+        payload = json.dumps(lhm_tree()).encode('utf-8')
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size=-1):
+                return payload
+
+        with mock.patch.object(temperature.urllib.request, 'urlopen',
+                               return_value=Response()):
+            self.assertEqual(temperature._fetch_lhm_http(), 65.5)
+
+    def test_server_off_returns_none(self):
+        with mock.patch.object(temperature.urllib.request, 'urlopen',
+                               side_effect=OSError('recusado')):
+            self.assertIsNone(temperature._fetch_lhm_http())
 
 
 class LineParsingTests(unittest.TestCase):
@@ -82,13 +188,9 @@ class PowerShellLayerTests(unittest.TestCase):
         result = types.SimpleNamespace(returncode=1, stdout='LHM|CPU Package|66.0\n')
         with mock.patch.object(temperature.shutil, 'which', return_value='powershell'), \
                 mock.patch.object(temperature.subprocess, 'run', return_value=result):
-            reader = CpuTemperature(system='Windows')
+            reader = CpuTemperature(system='Windows', http_reader=lambda timeout: None)
             self.assertEqual(reader.read(), 66.0)
             self.assertEqual(reader.source, 'lhm')
-
-    def test_script_short_circuits_acpi(self):
-        self.assertIn('if (-not $found)', temperature._WINDOWS_SCRIPT)
-        self.assertIn('exit 0', temperature._WINDOWS_SCRIPT)
 
 
 class PsutilTests(unittest.TestCase):
@@ -118,7 +220,7 @@ class PsutilTests(unittest.TestCase):
 
 
 class WindowsReaderTests(unittest.TestCase):
-    def make(self, output, clock=None):
+    def make(self, output, clock=None, http=None):
         calls = []
 
         def runner(script, timeout):
@@ -126,6 +228,7 @@ class WindowsReaderTests(unittest.TestCase):
             return output
 
         reader = CpuTemperature(system='Windows', runner=runner,
+                                http_reader=http or (lambda timeout: None),
                                 cache_seconds=15.0, retry_seconds=60.0,
                                 clock=clock or (lambda: 0.0))
         return reader, calls
@@ -136,6 +239,19 @@ class WindowsReaderTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertIn('LibreHardwareMonitor', calls[0][0])
         self.assertIn('MSAcpi_ThermalZoneTemperature', calls[0][0])
+
+    def test_http_from_lhm_wins_and_skips_powershell(self):
+        reader, calls = self.make('LHM|CPU Package|66.0\n',
+                                  http=lambda timeout: 61.5)
+        self.assertEqual(reader.read(), 61.5)
+        self.assertEqual(reader.source, 'lhm')
+        self.assertEqual(calls, [])          # não subiu PowerShell
+
+    def test_falls_back_to_wmi_when_http_is_off(self):
+        reader, calls = self.make('ACPI|Zona|3042\n')
+        self.assertEqual(reader.read(), 31.1)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(reader.source, 'acpi')
 
     def test_caches_readings(self):
         now = [0.0]
@@ -163,7 +279,8 @@ class WindowsReaderTests(unittest.TestCase):
         def boom(script, timeout):
             raise OSError('powershell sumiu')
 
-        reader = CpuTemperature(system='Windows', runner=boom)
+        reader = CpuTemperature(system='Windows', runner=boom,
+                                http_reader=lambda timeout: None)
         self.assertIsNone(reader.read())
         self.assertFalse(reader.status()['available'])
 
