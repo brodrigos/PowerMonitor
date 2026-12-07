@@ -48,6 +48,7 @@ SERVICE_DESCRIPTION = ('Dashboard de consumo eletrico do PC: serve o dashboard e
 SERVICE_COMMANDS = ('stop', 'restart', 'remove', 'debug')
 ADMIN_COMMANDS = ('install', 'start', 'stop', 'restart', 'remove')
 START_TIMEOUT_SECONDS = 30
+STOP_TIMEOUT_SECONDS = 20
 
 try:  # pywin32 só existe no Windows
     import servicemanager
@@ -335,6 +336,10 @@ def main(argv=None):
         if not is_admin():
             print(_admin_hint())
             return 1
+        if action == 'stop':
+            # Sem esperar, o processo pode continuar vivo e um `remove` logo
+            # depois falha (o desinstalador apaga os arquivos em seguida).
+            return _run(['--wait', str(STOP_TIMEOUT_SECONDS), 'stop'])
         return _run([action])
 
     print(f'Comando desconhecido: {action}\n')

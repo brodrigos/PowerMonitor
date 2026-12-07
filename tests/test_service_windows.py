@@ -124,6 +124,15 @@ class ServiceWindowsTests(unittest.TestCase):
         self.assertEqual(calls['argv'][0][1:],
                          ['--wait', str(module.START_TIMEOUT_SECONDS), 'start'])
 
+    def test_stop_espera_o_servico_encerrar(self):
+        module, calls = self.load_service()
+        module.is_admin = lambda: True
+
+        module.main(['stop'])
+
+        self.assertEqual(calls['argv'][0][1:],
+                         ['--wait', str(module.STOP_TIMEOUT_SECONDS), 'stop'])
+
     def test_install_com_servico_ja_instalado_nao_reinstala(self):
         # Atualização: o serviço já aponta para este executável; reinstalar
         # geraria ERROR_SERVICE_EXISTS e um falso erro no instalador.
