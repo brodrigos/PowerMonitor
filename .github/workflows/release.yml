@@ -44,6 +44,21 @@ jobs:
           powershell -NoProfile -Command "Get-CimInstance -Namespace root/WMI -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | Format-List InstanceName,CurrentTemperature; exit 0"
           powershell -NoProfile -Command "Get-CimClass -Namespace root/LibreHardwareMonitor -ClassName Sensor -ErrorAction SilentlyContinue | Select-Object -ExpandProperty CimClassName; exit 0"
 
+          # Servidor falso do LHM: prova o caminho HTTP ponta a ponta sem
+          # depender de hardware (o runner não tem sensores).
+          $fake = Join-Path $env:TEMP 'lhm_fake'
+          New-Item -ItemType Directory -Force $fake | Out-Null
+          $json = '{"Text":"Sensor","Children":[{"Text":"CPU","Children":[{"Text":"Temperatures","Children":[{"Text":"CPU Package","Type":"Temperature","SensorId":"/amdcpu/0/temperature/0","Value":"65,5 °C"}]}]}]}'
+          [System.IO.File]::WriteAllText((Join-Path $fake 'data.json'), $json, [System.Text.UTF8Encoding]::new($false))
+          $server = Start-Process python -ArgumentList '-m','http.server','8085','--bind','127.0.0.1','--directory',$fake -PassThru -WindowStyle Hidden
+          try {
+            Start-Sleep -Seconds 2
+            python -c "from modules.temperature import CpuTemperature; t = CpuTemperature(); v = t.read(); print('cpu_temp (LHM HTTP simulado):', v, t.status()); raise SystemExit(0 if v == 65.5 else 1)"
+            if ($LASTEXITCODE -ne 0) { throw 'a leitura HTTP do LHM não devolveu 65,5 °C' }
+          } finally {
+            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+          }
+
       - name: Executável da interface gráfica
         run: python package.py
 
