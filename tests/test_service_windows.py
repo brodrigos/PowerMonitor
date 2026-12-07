@@ -120,7 +120,18 @@ class ServiceWindowsTests(unittest.TestCase):
 
         module.main(['start'])
 
-        self.assertEqual(calls['argv'][0][1:], ['--wait', '15', 'start'])
+        self.assertEqual(calls['argv'][0][1:],
+                         ['--wait', str(module.START_TIMEOUT_SECONDS), 'start'])
+
+    def test_start_nao_falha_quando_o_wait_estoura_mas_o_servico_subiu(self):
+        # Sequência: parado na checagem inicial, em execução na rechecagem.
+        module, _ = self.load_service()
+        module.is_admin = lambda: True
+        estados = iter([1, 4])  # SERVICE_STOPPED, SERVICE_RUNNING
+        module._service_state = lambda: next(estados)
+        module._run = lambda arguments: 5  # pywin32 estourou o --wait
+
+        self.assertEqual(module.main(['start']), 0)
 
     def test_start_com_servico_ja_rodando_nao_e_erro(self):
         module, calls = self.load_service(status=(0, 4))  # em execução

@@ -105,7 +105,7 @@ python service_windows.py debug    :: primeiro plano, útil para ver o erro no c
 
 Se o serviço não subir, o motivo fica em `data\logs\service.log` e no Visualizador de Eventos (origem `PowerMonitorService`). O comando `status` retorna código 0 apenas quando o serviço está realmente em execução (parado ou inexistente devolve erro), o que permite usar em scripts.
 
-O desinstalador remove o serviço e o programa, mas **preserva `data\`** (histórico e configuração).
+O desinstalador remove o serviço e o programa, mas **preserva `data\`** (histórico e configuração). No instalador `.exe`, a interface e o serviço compartilham a mesma pasta de dados (`{app}\data`, via `POWERMONITOR_DATA_DIR`), então TDP, calibração e histórico configurados na GUI valem também para o serviço.
 
 Host e porta do serviço vêm de `data/config.json` (`"web": {"host": "0.0.0.0", "port": 8080}`), graváveis no próprio comando: `PowerMonitorService.exe install --host 0.0.0.0 --port 8080`. As variáveis `POWERMONITOR_HOST` e `POWERMONITOR_PORT` têm precedência. O padrão é `127.0.0.1:9090`, válido só nesta máquina — a API não tem autenticação. Logs em `data/logs/service.log`, ao lado do executável.
 
@@ -122,7 +122,7 @@ python package_service.py
 python installer\make_zip.py
 ```
 
-Os dois arquivos de instalação são gerados automaticamente pelo workflow a cada tag `v*`, junto com a suíte de testes.
+Os dois arquivos de instalação são gerados automaticamente pelo workflow a cada tag `v*`, junto com a suíte de testes. O workflow também tem um job **ponta a ponta no Windows** que instala o `.exe` como serviço, inicia, exige `status` = 0, chama `/api/stats` até responder 200 e então para e remove o serviço — é o que prova que o serviço realmente sobe, e não só que o contrato do pywin32 está certo.
 
 ### API HTTP
 

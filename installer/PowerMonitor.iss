@@ -10,7 +10,7 @@
 ;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\PowerMonitor.iss
 
 #define AppName "PowerMonitor Pro"
-#define AppVersion "1.0.3"
+#define AppVersion "1.0.4"
 #define AppPublisher "brodrigos"
 #define AppUrl "https://github.com/brodrigos/PowerMonitor"
 
@@ -53,12 +53,17 @@ Name: "{app}\service\data"; Permissions: users-modify
 
 [Icons]
 Name: "{group}\PowerMonitor"; Filename: "{app}\PowerMonitor.exe"
-Name: "{group}\Dashboard web"; Filename: "{app}\PowerMonitor.exe"; Parameters: "--web"
+Name: "{group}\Dashboard web"; Filename: "http://127.0.0.1:9090"
+; Atalho de URL (e não `--web`): com o serviço instalado a porta 9090 já está
+; ocupada, e um segundo servidor falharia em silêncio no executável --windowed.
 Name: "{group}\Desinstalar {#AppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\PowerMonitor"; Filename: "{app}\PowerMonitor.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\service\PowerMonitorService.exe"; Parameters: "install"; Flags: runhidden waituntilterminated; Tasks: servico; StatusMsg: "Instalando o serviço do Windows..."
+; O serviço fica em {app}\service; sem isso ele gravaria em service\data e a
+; configuração/histórico da interface não valeria para ele.
+Filename: "{sys}\reg.exe"; Parameters: "add ""HKLM\SYSTEM\CurrentControlSet\Services\PowerMonitorService"" /v Environment /t REG_MULTI_SZ /d ""POWERMONITOR_DATA_DIR={app}\data"" /f"; Flags: runhidden waituntilterminated; Tasks: servico; StatusMsg: "Apontando o serviço para a mesma pasta de dados da interface..."
 Filename: "{app}\service\PowerMonitorService.exe"; Parameters: "start"; Flags: runhidden waituntilterminated; Tasks: servico; StatusMsg: "Iniciando o serviço..."
 Filename: "{app}\PowerMonitor.exe"; Description: "Abrir o {#AppName} agora"; Flags: nowait postinstall skipifsilent
 

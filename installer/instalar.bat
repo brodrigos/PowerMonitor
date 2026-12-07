@@ -9,6 +9,8 @@ rem Requer Python 3.9+ no PATH.
 
 set "DESTINO=%LOCALAPPDATA%\PowerMonitor"
 set "ORIGEM=%~dp0"
+rem Aceita tambem ser executado da subpasta installer\ que vem no ZIP.
+if not exist "%ORIGEM%main.py" if exist "%ORIGEM%..\main.py" set "ORIGEM=%ORIGEM%..\"
 
 rem Segunda passada: relançado elevado (UAC) só para instalar o serviço.
 if /i "%~1"=="/servico" set "AUTO_SERVICO=1"

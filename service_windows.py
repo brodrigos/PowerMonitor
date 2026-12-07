@@ -47,7 +47,7 @@ SERVICE_DESCRIPTION = ('Dashboard de consumo eletrico do PC: serve o dashboard e
                        '(host e porta em data/config.json).')
 SERVICE_COMMANDS = ('stop', 'restart', 'remove', 'debug')
 ADMIN_COMMANDS = ('install', 'start', 'stop', 'restart', 'remove')
-START_TIMEOUT_SECONDS = 15
+START_TIMEOUT_SECONDS = 30
 
 try:  # pywin32 só existe no Windows
     import servicemanager
@@ -96,6 +96,19 @@ def store_web_settings(host=None, port=None):
     print(f'Configuração gravada em data/config.json: web = {web}')
 
 
+def _log_event(level, message):
+    """Escreve no Event Log sem derrubar o serviço se a origem não existir.
+
+    `servicemanager.Log*Msg` pode falhar (ou até derrubar o interpretador em
+    versões com bug no pywin32); o arquivo de log é a fonte de verdade.
+    """
+    try:
+        {'info': servicemanager.LogInfoMsg,
+         'error': servicemanager.LogErrorMsg}[level](message)
+    except Exception:  # pragma: no cover - observável só no Windows
+        pass
+
+
 def _logger():
     """Log em arquivo: serviço não tem console para onde escrever."""
     from modules.paths import data_dir
@@ -134,29 +147,28 @@ if HAS_PYWIN32:
         def SvcDoRun(self):
             logger = _logger()
             host, port, verbose = web_settings()
-            servicemanager.LogInfoMsg(f'{SERVICE_NAME}: iniciando em {host}:{port}')
+            _log_event('info', f'{SERVICE_NAME}: iniciando em {host}:{port}')
             logger.info('serviço iniciando em %s:%s', host, port)
             try:
                 from server import PowerMonitorServer
 
                 self.server = PowerMonitorServer(host, port, verbose=verbose).start()
                 logger.info('dashboard disponível em http://%s:%s', host, port)
-                servicemanager.LogInfoMsg(
-                    f'{SERVICE_NAME}: dashboard em http://{host}:{port}')
+                _log_event('info', f'{SERVICE_NAME}: dashboard em http://{host}:{port}')
                 while not self._stop_requested:
                     if win32event.WaitForSingleObject(
                             self.hWaitStop, 1000) == win32event.WAIT_OBJECT_0:
                         break
             except Exception:
                 logger.exception('falha ao iniciar o servidor')
-                servicemanager.LogErrorMsg(
-                    f'{SERVICE_NAME}: falha ao iniciar (veja data/logs/service.log)')
+                _log_event('error',
+                           f'{SERVICE_NAME}: falha ao iniciar (veja data/logs/service.log)')
                 raise
             finally:
                 if self.server is not None:
                     self.server.stop()
                 logger.info('serviço encerrado')
-                servicemanager.LogInfoMsg(f'{SERVICE_NAME}: encerrado')
+                _log_event('info', f'{SERVICE_NAME}: encerrado')
 
 
 def dispatch_as_service():
@@ -229,7 +241,13 @@ def _start():
     if state == win32service.SERVICE_RUNNING:
         print(f'{SERVICE_NAME}: já está em execução')
         return 0
-    return _run(['--wait', str(START_TIMEOUT_SECONDS), 'start'])
+    code = _run(['--wait', str(START_TIMEOUT_SECONDS), 'start'])
+    if code and _service_state() == win32service.SERVICE_RUNNING:
+        # Em máquina lenta o --wait pode estourar depois de o SCM já ter
+        # iniciado o serviço; o estado real manda mais que o timeout.
+        print(f'{SERVICE_NAME}: em execução (o --wait estourou, mas o serviço subiu)')
+        return 0
+    return code
 
 
 def _run(command_arguments):

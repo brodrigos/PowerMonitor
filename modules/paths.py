@@ -42,7 +42,16 @@ def resource_dir():
 
 
 def data_dir():
-    """Pasta de dados persistentes (não cria o diretório; quem grava cria)."""
+    r"""Pasta de dados persistentes (não cria o diretório; quem grava cria).
+
+    `POWERMONITOR_DATA_DIR` permite apontar a interface e o serviço para a
+    mesma pasta: o instalador do Windows usa isso para que TDP, calibração e
+    histórico configurados na GUI valham também para o serviço, que fica numa
+    subpasta (`{app}\service`) e sem isso gravaria em outro lugar.
+    """
+    override = os.environ.get('POWERMONITOR_DATA_DIR')
+    if override:
+        return override
     return os.path.join(app_dir(), 'data')
 
 

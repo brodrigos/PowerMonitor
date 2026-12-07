@@ -10,10 +10,13 @@ net session >nul 2>&1
 if not errorlevel 1 goto remover_servico
 fltmc >nul 2>&1
 if not errorlevel 1 goto remover_servico
-echo [AVISO] Sem privilegios de Administrador: o servico NAO sera removido.
-echo         Rode este arquivo como Administrador se quiser remove-lo.
-echo.
-goto arquivos
+rem Apagar os arquivos sem remover o servico deixaria o SCM apontando para um
+rem exe inexistente; por isso aqui a desinstalacao para em vez de continuar.
+echo [ERRO] O servico esta instalado e remove-lo exige Administrador.
+echo        Nada foi apagado. Clique com o botao direito neste arquivo e
+echo        escolha "Executar como administrador".
+pause
+exit /b 1
 
 :remover_servico
 python "%DESTINO%\service_windows.py" stop >nul 2>nul
