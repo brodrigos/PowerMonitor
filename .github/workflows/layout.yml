@@ -1,0 +1,47 @@
+name: layout
+
+# Guarda de regressão do dashboard em larguras estreitas: cartões e o subtítulo
+# com o preço do kWh não podem cortar texto, os cartões têm de ficar com a mesma
+# altura e a página não pode ganhar rolagem horizontal. Roda separado do
+# workflow do instalador para não custar minutos do Windows a cada mudança de
+# HTML/CSS.
+on:
+  push:
+    paths:
+      - 'index.html'
+      - 'vendor/**'
+      - 'tests/dashboard/**'
+      - '.github/workflows/layout.yml'
+  pull_request:
+    paths:
+      - 'index.html'
+      - 'vendor/**'
+      - 'tests/dashboard/**'
+      - '.github/workflows/layout.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  layout:
+    name: Layout (Chromium)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tests/dashboard
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Dependências
+        run: npm ci
+
+      - name: Chromium do Playwright
+        run: npx playwright install --with-deps chromium
+
+      - name: Larguras de tablet e celular
+        run: npm test

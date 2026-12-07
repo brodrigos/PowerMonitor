@@ -28,6 +28,15 @@
 # legível por todos.
 #
 # O dashboard não tem autenticação: publique a porta apenas em rede confiável.
+#
+# Saúde do container (o HEALTHCHECK consulta /api/info, que traz a versão e o
+# estado do armazenamento, e sai com código 1 em qualquer erro):
+#
+#   docker inspect --format '{{.State.Health.Status}}' powermonitor
+#   docker inspect --format '{{json .State.Health.Log}}' powermonitor | python3 -m json.tool
+#
+# `starting` nos primeiros segundos é normal (start-period); `unhealthy`
+# significa que a API parou de responder dentro do container.
 
 FROM python:3.12-slim
 
@@ -55,8 +64,38 @@ USER powermonitor
 VOLUME ["/data"]
 EXPOSE 9090
 
-# O próprio Python faz a checagem: a imagem slim não traz curl.
-HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD python -c "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:9090/api/stats', timeout=4).status == 200 else 1)"
+# O próprio Python faz a checagem: a imagem slim não traz curl. O script é
+# gravado na imagem (e não copiado de deploy/, que está no .dockerignore) para
+# o HEALTHCHECK ficar legível e com mensagem de erro no log do Docker.
+RUN cat > /usr/local/bin/powermonitor-healthcheck <<'PY'
+"""Sai com 0 quando a API responde /api/info; 1 com o motivo em qualquer falha."""
+import json
+import sys
+import urllib.request
+
+URL = 'http://127.0.0.1:9090/api/info'
+try:
+    with urllib.request.urlopen(URL, timeout=4) as response:
+        status = response.status
+        body = json.load(response)
+except Exception as exc:            # conexão recusada, timeout, JSON quebrado
+    print('healthcheck: falha ao consultar %s: %s: %s'
+          % (URL, type(exc).__name__, exc), file=sys.stderr)
+    sys.exit(1)
+
+if status != 200:
+    print('healthcheck: %s respondeu HTTP %s' % (URL, status), file=sys.stderr)
+    sys.exit(1)
+if not body.get('version'):
+    print('healthcheck: resposta sem "version": %r' % (body,), file=sys.stderr)
+    sys.exit(1)
+
+print('healthcheck: ok (versão %s)' % body['version'])
+sys.exit(0)
+PY
+RUN chmod 0755 /usr/local/bin/powermonitor-healthcheck
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD ["powermonitor-healthcheck"]
 
 CMD ["python", "main.py", "--web", "--host", "0.0.0.0", "--port", "9090"]

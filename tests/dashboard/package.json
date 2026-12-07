@@ -1,0 +1,13 @@
+{
+  "name": "powermonitor-dashboard-layout",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Guarda de regressão do layout do dashboard em larguras de tablet e celular",
+  "type": "module",
+  "scripts": {
+    "test": "node check_layout.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
+  }
+}

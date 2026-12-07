@@ -11,6 +11,20 @@ permissions:
   contents: write
 
 jobs:
+  guardas:
+    name: Versão da tag
+    # Antes de gastar ~10 min montando instalador, confere que o número da tag,
+    # `modules/version.py` e o `AppVersion` do instalador são o mesmo. Uma tag
+    # publicada com número divergente gera um release que não combina com o
+    # que o app informa em --version e em GET /api/info.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag, version.py e instalador batem
+        # A lógica fica em scripts/check_version.py, com testes próprios.
+        run: python3 scripts/check_version.py
+
   testes-linux:
     name: Testes no Linux (Python ${{ matrix.python }})
     # O README promete Python 3.9+, e a coleta mais precisa do projeto
@@ -42,6 +56,8 @@ jobs:
 
   windows:
     name: Instalador Windows
+    # O job `pacote-linux` anexa o .deb ao mesmo release; ele espera este job
+    # terminar para o release já existir e não haver duas criações simultâneas.
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -255,3 +271,47 @@ jobs:
         run: |
           call installer\desinstalar.bat
           if exist "%LOCALAPPDATA%\PowerMonitor" exit /b 1
+
+  pacote-linux:
+    name: Pacote .deb (Linux)
+    # `deploy/build_deb.sh` monta o pacote a partir do código (sem PyInstaller):
+    # arquivos em /opt/powermonitor, launcher em /usr/bin/powermonitor e
+    # serviço systemd. Espera o job do Windows para anexar ao release que ele
+    # criou, sem duas criações simultâneas do mesmo release.
+    needs: [guardas, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Dependências
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dpkg-dev
+
+      - name: Montar o .deb
+        run: bash deploy/build_deb.sh
+
+      - name: Conferir o pacote
+        run: |
+          DEB="$(ls dist/powermonitor_*_all.deb | head -1)"
+          dpkg-deb -I "$DEB"
+          dpkg-deb -c "$DEB" | grep -q '/opt/powermonitor/main.py'
+          dpkg-deb -c "$DEB" | grep -q '/lib/systemd/system/powermonitor.service'
+          dpkg-deb -c "$DEB" | grep -q '/usr/bin/powermonitor'
+          VERSAO="$(python3 -c "import re; print(re.search(r\"__version__\\s*=\\s*'([^']+)'\", open('modules/version.py').read()).group(1))")"
+          dpkg-deb -f "$DEB" Version | grep -qx "$VERSAO"
+          echo "pacote $DEB com versão $VERSAO"
+
+      - name: Guardar o .deb do build
+        uses: actions/upload-artifact@v4
+        with:
+          name: powermonitor-deb
+          path: dist/powermonitor_*_all.deb
+          if-no-files-found: error
+
+      - name: Publicar no release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/powermonitor_*_all.deb
+          fail_on_unmatched_files: true
