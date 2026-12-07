@@ -6,6 +6,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -166,6 +167,62 @@ class HistoryStoreTests(unittest.TestCase):
         for name in os.listdir(self.directory.name):
             os.remove(os.path.join(self.directory.name, name))
         self.assertEqual(os.listdir(self.directory.name), [])
+
+
+class RetentionTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.path = os.path.join(self.directory.name, 'history.db')
+
+    def monitor(self, retention_days=0):
+        return PowerMonitor({'storage_file': self.path, 'max_records': 100,
+                             'persist_every': 1, 'retention_days': retention_days})
+
+    def test_retencao_apaga_amostras_mas_preserva_os_totais(self):
+        monitor = self.monitor()      # retenção automática desligada neste teste
+        agora = datetime.now()
+        velho = (agora - timedelta(days=90)).isoformat(timespec='seconds')
+        recente = (agora - timedelta(hours=1)).isoformat(timespec='seconds')
+        monitor.add_records([_record(velho, 100.0), _record(recente, 100.0)])
+        months_before = {item['month']: item['energy_kwh']
+                         for item in monitor.get_monthly_summary()}
+
+        removed = monitor.prune(30, vacuum=False)
+
+        self.assertEqual(removed['samples'], 1)
+        stamps = [record['timestamp'] for record in monitor.store.load_samples()]
+        self.assertEqual(stamps, [recente])
+        # Os relatórios continuam completos: vêm dos buckets, não das amostras.
+        months_after = {item['month']: item['energy_kwh']
+                        for item in monitor.get_monthly_summary()}
+        self.assertEqual(months_before, months_after)
+        self.assertTrue(len(months_after) >= 2)
+
+    def test_sem_retencao_nao_apaga_nada(self):
+        monitor = self.monitor(retention_days=0)
+        monitor.add_records([_record('2020-01-01T00:00:00', 10.0)])
+
+        self.assertEqual(monitor.prune(), {'samples': 0, 'alerts': 0, 'vacuumed': False})
+        self.assertEqual(len(monitor.store.load_samples()), 1)
+
+    def test_retencao_roda_sozinha_no_maximo_uma_vez_por_dia(self):
+        monitor = self.monitor(retention_days=30)
+        antigo = (datetime.now() - timedelta(days=90)).isoformat(timespec='seconds')
+        monitor.add_records([_record(antigo, 50.0)])     # salva e aplica a retenção
+
+        self.assertEqual(monitor.store.load_samples(), [])
+        self.assertTrue(monitor.store.get_meta('last_prune'))
+
+    def test_prune_devolve_espaco_ao_sistema(self):
+        monitor = self.monitor()
+        antigo = (datetime.now() - timedelta(days=90)).isoformat(timespec='seconds')
+        monitor.add_records([_record(antigo, 50.0)])
+
+        removed = monitor.prune(30, vacuum=True)
+
+        self.assertTrue(removed['vacuumed'])
+        self.assertEqual(monitor.store.count_samples(), 0)
 
 
 if __name__ == '__main__':

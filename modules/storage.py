@@ -35,7 +35,7 @@ import sqlite3
 import threading
 from datetime import datetime
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -69,8 +69,29 @@ CREATE TABLE IF NOT EXISTS buckets (
     temp_sum REAL NOT NULL DEFAULT 0,
     temp_count INTEGER NOT NULL DEFAULT 0,
     seconds REAL NOT NULL DEFAULT 0,
+    -- Custo acumulado no preço vigente de cada intervalo: mudar o preço (ou a
+    -- moeda) depois não reescreve o passado. Períodos gravados antes da
+    -- coluna existir ficam com `currency` nulo e o custo é calculado com o
+    -- preço atual, como antes.
+    cost REAL NOT NULL DEFAULT 0,
+    currency TEXT,
     PRIMARY KEY (kind, key)
 );
+
+-- Alertas disparados e o resultado da notificação externa: o serviço roda por
+-- semanas, então "o que disparou ontem" e "o webhook estava fora do ar?"
+-- precisam sobreviver ao reinício.
+CREATE TABLE IF NOT EXISTS alerts (
+    timestamp TEXT NOT NULL,
+    type TEXT NOT NULL,
+    message TEXT NOT NULL,
+    severity TEXT,
+    webhook_status TEXT,
+    webhook_error TEXT,
+    PRIMARY KEY (timestamp, type)
+);
+
+CREATE INDEX IF NOT EXISTS alerts_by_time ON alerts(timestamp);
 """
 
 # Colunas de amostra que o app conhece; o resto (campos de versões anteriores,
@@ -79,7 +100,15 @@ SAMPLE_COLUMNS = ('total_power_watts', 'dc_watts', 'cpu_percent', 'gpu_percent',
                   'ram_percent', 'cpu_temp', 'accuracy', 'measured_watts')
 
 BUCKET_FIELDS = ('energy_kwh', 'samples', 'power_sum', 'max_power_watts',
-                 'min_power_watts', 'temp_sum', 'temp_count', 'seconds')
+                 'min_power_watts', 'temp_sum', 'temp_count', 'seconds',
+                 'cost', 'currency')
+
+# Colunas que a versão 2 acrescentou em `buckets`; bancos antigos ganham a
+# coluna no primeiro acesso (SQLite não aceita ADD COLUMN IF NOT EXISTS).
+MIGRATIONS = (
+    ('buckets', 'cost', 'REAL NOT NULL DEFAULT 0'),
+    ('buckets', 'currency', 'TEXT'),
+)
 
 
 def bucket_from_row(row):
@@ -94,6 +123,8 @@ def bucket_from_row(row):
         'temp_sum': float(row['temp_sum'] or 0.0),
         'temp_count': int(row['temp_count'] or 0),
         'seconds': float(row['seconds'] or 0.0),
+        'cost': float(row['cost'] or 0.0),
+        'currency': row['currency'],
     }
 
 
@@ -119,8 +150,19 @@ class HistoryStore:
         connection.execute('PRAGMA synchronous=NORMAL')
         connection.execute('PRAGMA busy_timeout=5000')
         connection.executescript(SCHEMA)
+        self._migrate(connection)
         connection.execute('PRAGMA user_version=%d' % SCHEMA_VERSION)
         return connection
+
+    @staticmethod
+    def _migrate(connection):
+        """Acrescenta colunas novas a um banco criado por versão anterior."""
+        for table, column, definition in MIGRATIONS:
+            columns = {row['name'] for row in
+                       connection.execute('PRAGMA table_info(%s)' % table).fetchall()}
+            if column not in columns:
+                connection.execute('ALTER TABLE %s ADD COLUMN %s %s'
+                                   % (table, column, definition))
 
     @contextlib.contextmanager
     def _session(self):
@@ -275,13 +317,14 @@ class HistoryStore:
                 return
         connection.execute(
             'INSERT INTO buckets(kind, key, energy_kwh, samples, power_sum, '
-            'max_power_watts, min_power_watts, temp_sum, temp_count, seconds) '
-            'VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?) '
+            'max_power_watts, min_power_watts, temp_sum, temp_count, seconds, '
+            'cost, currency) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) '
             'ON CONFLICT(kind, key) DO UPDATE SET energy_kwh=excluded.energy_kwh, '
             'samples=excluded.samples, power_sum=excluded.power_sum, '
             'max_power_watts=excluded.max_power_watts, '
             'min_power_watts=excluded.min_power_watts, temp_sum=excluded.temp_sum, '
-            'temp_count=excluded.temp_count, seconds=excluded.seconds',
+            'temp_count=excluded.temp_count, seconds=excluded.seconds, '
+            'cost=excluded.cost, currency=excluded.currency',
             (kind, key,
              float(bucket.get('energy_kwh') or 0.0),
              int(bucket.get('samples') or 0),
@@ -290,7 +333,9 @@ class HistoryStore:
              bucket.get('min_power_watts'),
              float(bucket.get('temp_sum') or 0.0),
              int(bucket.get('temp_count') or 0),
-             float(bucket.get('seconds') or 0.0)))
+             float(bucket.get('seconds') or 0.0),
+             float(bucket.get('cost') or 0.0),
+             bucket.get('currency')))
 
     # ------------------------------------------------------------------ gravar
     def save(self, records=(), energy_kwh=None, max_records=None, buckets=None,
@@ -342,6 +387,92 @@ class HistoryStore:
 
         return {'energy_kwh': stored_energy, 'buckets': effective}
 
+    # ----------------------------------------------------------------- alertas
+    def insert_alert(self, alert, status=None, error=None):
+        """Grava (ou atualiza) um alerta e o estado da notificação."""
+        alert = alert if isinstance(alert, dict) else {}
+        stamp = str(alert.get('timestamp') or '')
+        kind = str(alert.get('type') or '')
+        if not stamp or not kind:
+            return False
+        with self._write() as connection:
+            connection.execute(
+                'INSERT INTO alerts(timestamp, type, message, severity, '
+                'webhook_status, webhook_error) VALUES(?, ?, ?, ?, ?, ?) '
+                'ON CONFLICT(timestamp, type) DO UPDATE SET '
+                'message=excluded.message, severity=excluded.severity, '
+                'webhook_status=COALESCE(excluded.webhook_status, alerts.webhook_status), '
+                'webhook_error=excluded.webhook_error',
+                (stamp, kind, str(alert.get('message') or ''), alert.get('severity'),
+                 status, error))
+        return True
+
+    def set_alert_delivery(self, alert, status, error=None):
+        """Atualiza só o resultado do envio (o alerta já está gravado)."""
+        alert = alert if isinstance(alert, dict) else {}
+        with self._write() as connection:
+            connection.execute(
+                'UPDATE alerts SET webhook_status=?, webhook_error=? '
+                'WHERE timestamp=? AND type=?',
+                (status, error, str(alert.get('timestamp') or ''),
+                 str(alert.get('type') or '')))
+
+    def load_alerts(self, limit=50):
+        """Alertas gravados, do mais antigo para o mais novo."""
+        with self._session() as connection:
+            rows = connection.execute(
+                'SELECT * FROM (SELECT * FROM alerts ORDER BY timestamp DESC, type DESC '
+                'LIMIT ?) ORDER BY timestamp ASC, type ASC',
+                (int(limit or 50),)).fetchall()
+            return [{'timestamp': row['timestamp'], 'type': row['type'],
+                     'message': row['message'], 'severity': row['severity'],
+                     'webhook': {'status': row['webhook_status'],
+                                 'error': row['webhook_error']}}
+                    for row in rows]
+
+    def count_alerts(self):
+        with self._session() as connection:
+            return int(connection.execute('SELECT COUNT(*) AS total FROM alerts')
+                       .fetchone()['total'])
+
+    # ------------------------------------------------------ retenção e espaço
+    def prune(self, samples_before=None, alerts_before=None, keep_alerts=None):
+        """Apaga amostras/alertas antigos (os totais por mês e dia ficam).
+
+        `samples_before`/`alerts_before` são timestamps ISO (exclusivo abaixo
+        deles). `keep_alerts` mantém somente os N alertas mais recentes.
+        Devolve `{'samples': n, 'alerts': n}`.
+        """
+        removed = {'samples': 0, 'alerts': 0}
+        with self._write() as connection:
+            if samples_before:
+                cursor = connection.execute('DELETE FROM samples WHERE timestamp < ?',
+                                            (str(samples_before),))
+                removed['samples'] = max(0, cursor.rowcount)
+            if alerts_before:
+                cursor = connection.execute('DELETE FROM alerts WHERE timestamp < ?',
+                                            (str(alerts_before),))
+                removed['alerts'] += max(0, cursor.rowcount)
+            if keep_alerts:
+                cursor = connection.execute(
+                    'DELETE FROM alerts WHERE rowid NOT IN '
+                    '(SELECT rowid FROM alerts ORDER BY timestamp DESC, type DESC LIMIT ?)',
+                    (int(keep_alerts),))
+                removed['alerts'] += max(0, cursor.rowcount)
+        return removed
+
+    def vacuum(self):
+        """Devolve ao sistema o espaço das amostras apagadas.
+
+        `VACUUM` não pode rodar dentro de uma transação: aqui a conexão é de
+        uso curto e em autocommit, com um checkpoint do WAL antes para o
+        arquivo principal refletir o estado atual.
+        """
+        with self._session() as connection:
+            connection.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+            connection.execute('VACUUM')
+        return self.status()
+
     # ------------------------------------------------------------------ estado
     def status(self):
         with self._session() as connection:
@@ -360,6 +491,8 @@ class HistoryStore:
                                                  ' ORDER BY key', ('month',)).fetchall()),
                 'days': len(connection.execute('SELECT key FROM buckets WHERE kind=?'
                                                ' ORDER BY key', ('day',)).fetchall()),
+                'alerts': int(connection.execute('SELECT COUNT(*) AS total FROM alerts')
+                              .fetchone()['total']),
                 'size_bytes': size,
                 'generated_at': datetime.now().isoformat(timespec='seconds'),
             }

@@ -23,7 +23,7 @@ import platform
 import sqlite3
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import psutil
 
@@ -56,6 +56,9 @@ def _new_bucket(key):
         'key': key, 'energy_kwh': 0.0, 'samples': 0, 'power_sum': 0.0,
         'max_power_watts': None, 'min_power_watts': None,
         'temp_sum': 0.0, 'temp_count': 0, 'seconds': 0.0,
+        # Custo acumulado no preço vigente de cada intervalo e a moeda usada:
+        # mudar o preço depois não reescreve o passado.
+        'cost': 0.0, 'currency': None,
     }
 
 
@@ -70,7 +73,7 @@ def _bucket_state(record):
         return None
 
 
-def _add_to_bucket(buckets, record, previous, max_gap, date_format):
+def _add_to_bucket(buckets, record, previous, max_gap, date_format, cost=None):
     """Soma uma amostra ao total persistido do mês/dia dela.
 
     A energia é integrada por trapézio entre amostras consecutivas, com o
@@ -81,6 +84,10 @@ def _add_to_bucket(buckets, record, previous, max_gap, date_format):
 
     `buckets` é o dicionário `{'AAAA-MM': {…}}` gravado junto do histórico: os
     totais sobrevivem ao descarte das amostras antigas por `max_records`.
+
+    `cost` é `{'price_per_kwh': float, 'code': 'USD'}` do momento: cada
+    intervalo soma ao custo do período com o preço que valia então, então um
+    reajuste de tarifa (ou troca de moeda) não altera meses passados.
     """
     state = _bucket_state(record)
     if state is None:
@@ -110,9 +117,13 @@ def _add_to_bucket(buckets, record, previous, max_gap, date_format):
         elapsed = (stamp - previous[0]).total_seconds()
         if 0 < elapsed <= max_gap:
             average = (previous[1] + watts) / 2.0
-            bucket['energy_kwh'] = (float(bucket.get('energy_kwh') or 0.0)
-                                    + average * elapsed / 3_600_000.0)
+            added = average * elapsed / 3_600_000.0
+            bucket['energy_kwh'] = float(bucket.get('energy_kwh') or 0.0) + added
             bucket['seconds'] = float(bucket.get('seconds') or 0.0) + elapsed
+            price = float((cost or {}).get('price_per_kwh') or 0.0)
+            if price > 0:
+                bucket['cost'] = float(bucket.get('cost') or 0.0) + added * price
+                bucket['currency'] = (cost or {}).get('code')
     return state
 
 
@@ -151,6 +162,12 @@ def _normalize_buckets(payload):
                 clean[field] = None if value is None else float(value)
             except (TypeError, ValueError):
                 clean[field] = None
+        try:
+            clean['cost'] = max(0.0, float(bucket.get('cost') or 0.0))
+        except (TypeError, ValueError):
+            clean['cost'] = 0.0
+        currency = str(bucket.get('currency') or '').strip().upper()
+        clean['currency'] = currency if len(currency) == 3 else None
         buckets[name] = clean
     return buckets
 
@@ -179,6 +196,9 @@ DEFAULT_CONFIG = {
     'storage_file': data_file('consumption_history.db'),
     'max_records': 10000,
     'persist_every': 20,
+    # Retenção das amostras e alertas em dias (0 = guardar tudo). Os totais
+    # por mês e dia nunca são apagados.
+    'retention_days': 0,
     'profile': None,
     'calibration': {'scale': 1.0, 'offset_watts': 0.0},
     # Custo da energia em qualquer moeda (código ISO 4217): o padrão é USD e o
@@ -397,6 +417,10 @@ class PowerMonitor:
                              if self.config.get('alerts_enabled', True) else None)
 
         self.store = HistoryStore(self.db_path)
+        # O sistema de alertas grava no mesmo banco: alerta e resultado do
+        # webhook sobrevivem ao reinício do serviço.
+        if self.alert_system is not None:
+            self.alert_system.store = self.store
         self.plug = SmartPlug(self.config.get('plug'))
         self.calibrator = AutoCalibrator(self.config.get('auto_calibration'))
 
@@ -560,6 +584,62 @@ class PowerMonitor:
                 self.daily = result['buckets'].get('day') or self.daily
                 self._adopt_disk_samples()
         self._samples_since_save = 0
+        self._maybe_prune()
+
+    # ---------------------------------------------------------------- retenção
+    def _maybe_prune(self):
+        """Aplica a retenção no máximo uma vez por dia.
+
+        Apagar amostras antigas não afeta os relatórios: a energia por mês/dia
+        vem dos buckets, que ficam. `VACUUM` devolve o espaço ao sistema.
+        """
+        try:
+            days = int(self.config.get('retention_days') or 0)
+        except (TypeError, ValueError):
+            return
+        if days <= 0:
+            return
+        hoje = datetime.now().strftime(DAY_FORMAT)
+        try:
+            ultima = self.store.get_meta('last_prune')
+        except sqlite3.Error:
+            return
+        if isinstance(ultima, str) and ultima.startswith(hoje):
+            return
+        try:
+            self.prune(days)
+            self.store.set_meta('last_prune', datetime.now().isoformat(timespec='seconds'))
+        except sqlite3.Error as exc:
+            self.last_error = f'Falha na retenção do histórico: {exc}'
+
+    def prune(self, retention_days=None, vacuum=True):
+        """Apaga amostras e alertas mais antigos que `retention_days`.
+
+        Os totais por mês/dia e a energia acumulada são preservados: só as
+        amostras individuais e o histórico de alertas envelhecem. Devolve
+        `{'samples': n, 'alerts': n, 'vacuumed': bool}`.
+        """
+        try:
+            days = int(retention_days if retention_days is not None
+                       else self.config.get('retention_days') or 0)
+        except (TypeError, ValueError):
+            days = 0
+        if days <= 0:
+            return {'samples': 0, 'alerts': 0, 'vacuumed': False}
+        cut = (datetime.now() - timedelta(days=days)).isoformat(timespec='seconds')
+        removed = self.store.prune(samples_before=cut, alerts_before=cut)
+        with self.lock:
+            self.history = [record for record in self.history
+                            if str(record.get('timestamp') or '') >= cut]
+        vacuumed = False
+        if vacuum and (removed['samples'] or removed['alerts']):
+            try:
+                self.store.vacuum()
+                vacuumed = True
+            except sqlite3.Error as exc:
+                self.last_error = f'Falha ao compactar o banco: {exc}'
+        return {'samples': removed['samples'], 'alerts': removed['alerts'],
+                'vacuumed': vacuumed}
 
     # ------------------------------------------------------------------ leitura
     def _cpu_percent(self):
@@ -776,9 +856,10 @@ class PowerMonitor:
     def _register_buckets(self, record):
         """Soma a amostra aos totais persistidos por mês e por dia."""
         gap = self._max_gap()
+        cost = {'price_per_kwh': self.price_per_kwh, 'code': self.currency['code']}
         state = _add_to_bucket(self.monthly, record, self._last_bucket_state,
-                               gap, MONTH_FORMAT)
-        _add_to_bucket(self.daily, record, self._last_bucket_state, gap, DAY_FORMAT)
+                               gap, MONTH_FORMAT, cost)
+        _add_to_bucket(self.daily, record, self._last_bucket_state, gap, DAY_FORMAT, cost)
         if state is not None:
             self._last_bucket_state = state
 
@@ -859,11 +940,28 @@ class PowerMonitor:
         self.stop()
 
     # --------------------------------------------------------------- consultas
+    def get_alerts(self, limit=50):
+        """Alertas para a API: os gravados no banco (todas as execuções)."""
+        if self.alert_system is None:
+            return []
+        return self.alert_system.history(limit)
+
     def get_history(self, limit=None):
         with self.lock:
             if limit:
                 return list(self.history[-int(limit):])
             return list(self.history)
+
+    def _bucket_cost(self, bucket, energy):
+        """Custo do período no preço que valia nele.
+
+        Períodos gravados antes do custo por intervalo (sem `currency`) caem
+        no preço atual, como era antes; período com moeda gravada mantém o
+        valor histórico mesmo que o preço tenha mudado depois.
+        """
+        if bucket.get('currency'):
+            return round(float(bucket.get('cost') or 0.0), 6)
+        return self._cost(energy)
 
     def _bucket_summary(self, buckets, key_field):
         summary = []
@@ -875,7 +973,8 @@ class PowerMonitor:
             summary.append({
                 key_field: key,
                 'energy_kwh': round(energy, 6),
-                'cost': self._cost(energy),
+                'cost': self._bucket_cost(bucket, energy),
+                'currency': bucket.get('currency'),
                 'avg_power_watts': round(float(bucket.get('power_sum') or 0.0) / samples, 2),
                 'max_power_watts': round(float(bucket.get('max_power_watts') or 0.0), 2),
                 'min_power_watts': round(float(bucket.get('min_power_watts') or 0.0), 2),
@@ -936,6 +1035,19 @@ class PowerMonitor:
             return None
         return round(float(energy_kwh or 0.0) * self.price_per_kwh, 6)
 
+    def _total_cost(self, energy_kwh):
+        """Custo de toda a energia contabilizada.
+
+        Com custo por período gravado, soma os meses (cada um no preço da sua
+        época). Sem esse registro — banco de versão antiga ou preço definido
+        depois da coleta — usa o preço atual sobre o contador total.
+        """
+        with self.lock:
+            buckets = [dict(bucket) for bucket in self.monthly.values()]
+        if buckets and all(bucket.get('currency') for bucket in buckets):
+            return round(sum(float(bucket.get('cost') or 0.0) for bucket in buckets), 6)
+        return self._cost(energy_kwh)
+
     def set_cost(self, price_per_kwh=None, currency_code=None, currency_symbol=None):
         """Preço do kWh e moeda (código ISO 4217 de 3 letras; padrão USD)."""
         payload = {'price_per_kwh': self.price_per_kwh,
@@ -958,7 +1070,8 @@ class PowerMonitor:
         return {
             'date': key,
             'energy_kwh': round(energy, 6),
-            'cost': self._cost(energy),
+            'cost': self._bucket_cost(bucket, energy),
+            'currency': bucket.get('currency'),
             'hours': round(float(bucket.get('seconds') or 0.0) / 3600.0, 2),
             'samples': int(bucket.get('samples') or 0),
         }
@@ -1018,7 +1131,7 @@ class PowerMonitor:
             'total_energy_kwh': round(energy_kwh, 6),
             'currency': dict(self.cost['currency']),
             'price_per_kwh': round(self.price_per_kwh, 6),
-            'total_cost': self._cost(energy_kwh),
+            'total_cost': self._total_cost(energy_kwh),
             'today': self._today_summary(),
             'accuracy': 'baixa',
             'sources': sources,

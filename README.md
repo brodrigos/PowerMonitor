@@ -156,6 +156,14 @@ python scripts/release.py --dry-run --notes destaques.md
 
 O script exige árvore limpa, roda a suíte local **antes** do push, cria a tag anotada, aguarda o workflow `instalador` terminar com sucesso, escreve as notas (commits desde o release anterior, lista dos arquivos e o texto opcional de `--notes`) e então apaga os releases e tags antigos. No fim ele confere pela API que restaram exatamente um release e uma tag; se a conferência falhar, sai com erro em vez de fingir sucesso.
 
+O workflow começa pelo job `guardas`, que compara a tag com `modules/version.py` e com o `AppVersion` do instalador (`scripts/check_version.py`): uma tag `vX.Y.Z` com número divergente falha antes de gastar tempo montando instaladores. Além do `.exe` e do ZIP portátil, o job `pacote-linux` gera e anexa o `.deb` ao mesmo release — por isso o script considera o release completo só depois que o CI inteiro passa.
+
+### Dashboard responsivo
+
+Os cartões, o preço do kWh no subtítulo e a página inteira são verificados automaticamente em 1280, 768, 390 e 360 px (`tests/dashboard/check_layout.mjs`, workflow `layout`): o teste falha se algum valor ou subtítulo for cortado, se os cartões tiverem alturas diferentes ou se aparecer rolagem horizontal, inclusive com valores longos como `€ 123.456,78`. Para rodar localmente: `cd tests/dashboard && npm ci && npx playwright install chromium && npm test`.
+
+A barra de exportação do dashboard aceita um intervalo (campos *De/Até*): sem datas baixa os últimos 30 dias; com uma ou as duas datas, `GET /api/export` recebe `start`/`end` e devolve exatamente o período.
+
 ### API HTTP
 
 | Rota | Conteúdo |
@@ -165,7 +173,8 @@ O script exige árvore limpa, roda a suíte local **antes** do push, cria a tag 
 | `GET /api/history?limit=N` | histórico de amostras |
 | `GET /api/monthly?months=N` | relatório por mês: kWh, custo, potência média/pico, temperatura média e amostras |
 | `GET /api/daily?days=N` | relatório por dia, com os mesmos campos (gráfico dos últimos 30 dias no dashboard) |
-| `GET /api/export?format=csv\|json&days=N` | baixa o histórico como arquivo (o mesmo CSV/JSON que a interface exporta) |
+| `GET /api/export?format=csv\|json&days=N` | baixa o histórico como arquivo (o mesmo CSV/JSON que a interface exporta); `start=AAAA-MM-DD&end=AAAA-MM-DD` troca os N dias por um intervalo (inclusivo), e `days=0` leva tudo |
+| `GET /api/alerts` | alertas gravados, do mais antigo ao mais novo (`?meta=1` devolve `{alerts, webhook, storage}`) |
 | `GET /api/plug` | estado da tomada inteligente e da calibração automática |
 | `GET /api/processes` | processos com maior uso de CPU |
 | `GET /api/info` | perfil de hardware, notas, calibração, custo, tomada, armazenamento e versão |
@@ -179,6 +188,8 @@ Os totais por mês e por dia ficam em tabelas próprias, somados a cada coleta, 
 
 Quem já tinha o `consumption_history.json` de versões anteriores não perde nada: na primeira abertura o JSON é importado para o banco e **o arquivo original fica onde está**. Os totais mensais do arquivo são preservados e os diários (que o JSON não tinha) são reconstruídos a partir das amostras retidas.
 
+Os alertas disparados também ficam no banco (tabela `alerts`, com o resultado do webhook), então "o que aconteceu ontem" sobrevive ao reinício do serviço. **Retenção**: `"retention_days": 30` em `data/config.json` (0 é o padrão e guarda tudo) apaga amostras e alertas mais antigos uma vez por dia, com `VACUUM` para devolver o espaço — os totais por mês/dia e a energia acumulada nunca são apagados.
+
 ### Custo da energia (qualquer moeda)
 
 O preço do kWh e a moeda ficam em `data/config.json` — pela interface (**Configurações**), pela CLI (`--price-per-kwh` e `--currency`) ou editando o arquivo:
@@ -190,6 +201,8 @@ O preço do kWh e a moeda ficam em `data/config.json` — pela interface (**Conf
 O padrão é **USD** e o preço 0 (custo desligado: o dashboard mostra `—` e "Preço do kWh não configurado" em vez de inventar um valor). Qualquer código ISO 4217 funciona (`EUR`, `BRL`, `GBP`, `JPY`, `INR`, ...): o dashboard formata com `Intl.NumberFormat` a partir do código e o app escolhe o símbolo padrão quando ele não é informado. Como é só preço × kWh, uma tarifa com bandeira ou imposto entra direto no valor (use o custo médio do seu kWh).
 
 O custo aparece no cartão "Custo hoje", na tabela mensal, no gráfico diário e em `GET /api/stats` (`total_cost`, `today.cost`).
+
+**O passado não muda de preço.** Cada intervalo de energia entra no total do mês/dia com o preço e a moeda vigentes naquele momento, e o dashboard mostra o preço atual no subtítulo do cartão (`Hoje · EUR · € 0,28/kWh`). Subir a tarifa hoje não reescreve os custos de meses anteriores — eles só mudam se você apagar o histórico. Os períodos gravados por uma versão antiga (sem custo por intervalo) são calculados com o preço atual, como antes; a moeda exibida num período é a do último intervalo contabilizado nele.
 
 ### Tomada inteligente e calibração automática
 
@@ -211,6 +224,8 @@ Os limites de potência, temperatura, CPU e RAM continuam em **Configurações �
 
 Formatos: `discord` (`content`), `slack` (`text`), `telegram` (com `telegram_bot_token` e `telegram_chat_id`) e `generic` (JSON com `text`, `severity`, `type`, `timestamp` e `source`). O envio roda em segundo plano, com timeout; falha de rede fica registrada em `last_webhook_error` e nunca interrompe a coleta.
 
+Cada alerta é gravado no SQLite com o estado da notificação (`sent`, `failed`, `skipped` ou `pending`) e o erro, quando houve. O painel de alertas do dashboard lista o histórico completo (com data quando não é de hoje) e mostra uma linha do webhook: configurado, último envio ou a falha mais recente — assim um webhook fora do ar não passa despercebido. `GET /api/alerts?meta=1` traz essa mesma informação para quem consome a API.
+
 O servidor escuta em `0.0.0.0` por padrão, para ser consultado de outro PC. Ele expõe nomes de processos e dados do sistema **sem autenticação**: use só em rede confiável (a sua casa, o Tailscale) e `--host 127.0.0.1` quando não precisar de acesso remoto. CORS fica desligado a menos que `--allow-cors` seja passado (evita que qualquer site aberto no navegador leia a API local).
 
 ### Acessar de outro PC (rede local ou Tailscale)
@@ -225,14 +240,22 @@ Se o outro PC não conectar:
 
 ### Rodar sempre no Linux (systemd) ou em Docker
 
-O serviço nativo só existe no Windows; no Linux o dashboard pode ficar no ar pelo systemd, com uma unit de exemplo em `deploy/powermonitor.service` (usuário dedicado, `StateDirectory` para o banco e endurecimento), e em container pela imagem de `deploy/Dockerfile`:
+Cada release traz um **pacote `.deb`** (`powermonitor_<versão>_all.deb`, gerado por `deploy/build_deb.sh` no workflow): ele instala o app em `/opt/powermonitor`, o comando `powermonitor` em `/usr/bin`, a unidade `powermonitor.service` (usuário `powermonitor`, dados em `/var/lib/powermonitor`) e depende de `python3-psutil`, `python3-matplotlib` e `python3-openpyxl`:
+
+```bash
+sudo apt install ./powermonitor_1.0.19_all.deb
+systemctl status powermonitor     # dashboard em http://localhost:9090
+```
+
+Para gerar o pacote localmente: `bash deploy/build_deb.sh` (precisa de `dpkg-deb`). Sem pacote, o caminho é a unit de exemplo em `deploy/powermonitor.service` (usuário dedicado, `StateDirectory` para o banco e endurecimento) ou a imagem de `deploy/Dockerfile`:
 
 ```bash
 docker build -f deploy/Dockerfile -t powermonitor .
 docker run -d --name powermonitor -p 9090:9090 -v powermonitor-data:/data powermonitor
+docker inspect --format '{{.State.Health.Status}}' powermonitor   # healthy
 ```
 
-O `Dockerfile` explica como montar `/sys/class/powercap` e `/sys/class/hwmon` para leitura real (RAPL/hwmon); sem isso o app cai no modelo estimado, do mesmo jeito que no Windows sem NVML. Em ambos os casos o histórico fica no volume/`StateDirectory`, e vale o aviso de sempre: a API não tem autenticação.
+O `Dockerfile` explica como montar `/sys/class/powercap` e `/sys/class/hwmon` para leitura real (RAPL/hwmon); sem isso o app cai no modelo estimado, do mesmo jeito que no Windows sem NVML. O `HEALTHCHECK` consulta `GET /api/info` e falha com o motivo (conexão recusada, timeout, resposta sem `version`) em vez de só um código. Em todos os casos o histórico fica no volume/`StateDirectory`/`/var/lib`, e vale o aviso de sempre: a API não tem autenticação.
 
 ## Estrutura
 

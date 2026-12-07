@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>PowerMonitor Pro</title>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+    <script src="vendor/chart.umd.min.js"></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -258,6 +258,25 @@
             border-color: rgba(0,180,255,0.35);
         }
         .export-note { font-size: 12px; color: rgba(255,255,255,0.3); }
+        .export-range {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 13px;
+            color: rgba(255,255,255,0.55);
+        }
+        .export-range input {
+            padding: 8px 10px;
+            border-radius: 8px;
+            border: 1px solid rgba(255,255,255,0.12);
+            background: rgba(255,255,255,0.05);
+            color: #ffffff;
+            font: inherit;
+            font-size: 12px;
+            color-scheme: dark;
+        }
+        .webhook-hint { font-size: 12px; color: rgba(255,255,255,0.35); margin-bottom: 12px; }
+        .webhook-hint.error { color: #f87171; }
 
         /* Table */
         .table-box {
@@ -426,6 +445,7 @@
 
         <div class="table-box alerts-box">
             <h3>⚠️ Alertas</h3>
+            <div class="webhook-hint" id="webhookHint"></div>
             <div class="alerts-list" id="alertsList">
                 <div class="no-data"><div class="icon">✅</div><p>Nenhum alerta nesta sessão.</p></div>
             </div>
@@ -434,6 +454,10 @@
         <div class="export-bar">
             <a class="export-link" id="exportCsv" href="/api/export?format=csv&amp;days=30" download>⬇ Baixar CSV (30 dias)</a>
             <a class="export-link" id="exportJson" href="/api/export?format=json&amp;days=30" download>⬇ Baixar JSON (30 dias)</a>
+            <label class="export-range">De
+                <input type="date" id="exportStart">
+                até <input type="date" id="exportEnd">
+            </label>
             <span class="export-note">Histórico de amostras do período, gerado pelo servidor.</span>
         </div>
 
@@ -665,7 +689,7 @@
                     fetch('/api/history'),
                     fetch('/api/monthly'),
                     fetch('/api/daily?days=30').catch(() => null),
-                    fetch('/api/alerts').catch(() => null)
+                    fetch('/api/alerts?meta=1').catch(() => null)
                 ]);
 
                 if (!statsRes.ok || !historyRes.ok || !monthlyRes.ok) throw new Error('Erro na requisição');
@@ -800,7 +824,13 @@
 
                 // Energia por dia (últimos 30 dias)
                 if (Array.isArray(dailyData)) renderDaily(dailyData, today);
-                renderAlerts(Array.isArray(alertsData) ? alertsData : null);
+                // `meta=1` devolve {alerts, webhook, storage}; um servidor antigo
+                // pode devolver só a lista — os dois formatos são aceitos.
+                const alertsList = Array.isArray(alertsData)
+                    ? alertsData
+                    : (alertsData && Array.isArray(alertsData.alerts) ? alertsData.alerts : null);
+                renderAlerts(alertsList);
+                renderWebhook(alertsData && !Array.isArray(alertsData) ? alertsData.webhook : undefined);
 
             } catch (e) {
                 console.error('Erro:', e);
@@ -833,6 +863,35 @@
                 : 'Sem dados no período.';
         }
 
+        // Alerta gravado pode ser de um dia anterior: mostra a data quando não
+        // for de hoje (o banco guarda o histórico entre reinícios).
+        function alertStamp(stamp) {
+            const today = new Date();
+            const sameDay = stamp.toDateString() === today.toDateString();
+            return sameDay
+                ? stamp.toLocaleTimeString()
+                : stamp.toLocaleDateString() + ' ' + stamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        }
+
+        function renderWebhook(webhook) {
+            const hint = document.getElementById('webhookHint');
+            if (!hint) return;
+            if (webhook === undefined) { hint.textContent = ''; hint.className = 'webhook-hint'; return; }
+            if (!webhook || !webhook.configured) {
+                hint.textContent = 'Webhook: não configurado — os alertas ficam só no histórico.';
+                hint.className = 'webhook-hint';
+                return;
+            }
+            if (webhook.last_error) {
+                hint.textContent = 'Webhook (' + (webhook.format || 'generic') + '): falha no último envio — ' + webhook.last_error;
+                hint.className = 'webhook-hint error';
+                return;
+            }
+            hint.textContent = 'Webhook (' + (webhook.format || 'generic') + '): ' +
+                (webhook.last_at ? 'último envio em ' + webhook.last_at : 'configurado, sem envios ainda');
+            hint.className = 'webhook-hint';
+        }
+
         function renderAlerts(alerts) {
             const list = document.getElementById('alertsList');
             if (!alerts) return;                 // mantém o último conteúdo renderizado
@@ -840,7 +899,7 @@
             if (!alerts.length) {
                 const empty = document.createElement('div');
                 empty.className = 'no-data';
-                empty.innerHTML = '<div class="icon">✅</div><p>Nenhum alerta nesta sessão.</p>';
+                empty.innerHTML = '<div class="icon">✅</div><p>Nenhum alerta registrado.</p>';
                 list.appendChild(empty);
                 return;
             }
@@ -856,7 +915,7 @@
                 time.className = 'alert-time';
                 const stamp = alert.timestamp ? new Date(alert.timestamp) : null;
                 time.textContent = stamp && !isNaN(stamp.getTime())
-                    ? stamp.toLocaleTimeString()
+                    ? alertStamp(stamp)
                     : (alert.timestamp || '');
 
                 const message = document.createElement('span');
@@ -869,6 +928,27 @@
                 list.appendChild(item);
             });
         }
+
+        // Exportação: sem datas, baixa os últimos 30 dias; com uma ou as duas,
+        // baixa exatamente o intervalo (o servidor valida AAAA-MM-DD).
+        function updateExportLinks() {
+            const start = document.getElementById('exportStart').value;
+            const end = document.getElementById('exportEnd').value;
+            const range = start || end;
+            const query = range
+                ? 'start=' + encodeURIComponent(start) + '&end=' + encodeURIComponent(end)
+                : 'days=30';
+            const label = range ? ' (intervalo)' : ' (30 dias)';
+            [['exportCsv', 'csv'], ['exportJson', 'json']].forEach(([id, format]) => {
+                const link = document.getElementById(id);
+                link.href = '/api/export?format=' + format + '&' + query;
+                link.textContent = '⬇ Baixar ' + format.toUpperCase() + label;
+            });
+        }
+        ['exportStart', 'exportEnd'].forEach(id => {
+            document.getElementById(id).addEventListener('change', updateExportLinks);
+        });
+        updateExportLinks();
 
         fetchData();
         setInterval(fetchData, 3000);

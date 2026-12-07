@@ -47,9 +47,13 @@ def _post_json(url, payload, timeout=5.0):
 
 
 class AlertSystem:
-    def __init__(self, config=None, sender=None, background=True):
+    def __init__(self, config=None, sender=None, background=True, store=None):
         self.config = dict(DEFAULT_CONFIG)
         self.config.update(config or {})
+        # `store` é o `HistoryStore` do PowerMonitor: com ele o alerta e o
+        # resultado do webhook sobrevivem ao reinício (o serviço roda por
+        # semanas e a lista em memória não conta o que aconteceu ontem).
+        self.store = store
         self.alerts = []
         self._last_triggered = {}
         self._power_streak = 0
@@ -120,8 +124,27 @@ class AlertSystem:
         if len(self.alerts) > limit:
             self.alerts = self.alerts[-limit:]
         print(f'[ALERTA] [{severity.upper()}] {message}')
+        self._persist(alert, 'pending' if self._webhook_configured() else 'skipped')
         self._notify(alert)
         return alert
+
+    def _webhook_configured(self):
+        """Há para onde mandar? (telegram precisa de bot e chat)."""
+        webhook = self.webhook_config()
+        fmt = str(webhook.get('format') or 'generic').lower()
+        if fmt == 'telegram':
+            return bool(str(webhook.get('telegram_bot_token') or '').strip()
+                        and str(webhook.get('telegram_chat_id') or '').strip())
+        return bool(str(webhook.get('url') or '').strip())
+
+    def _persist(self, alert, status, error=None):
+        """Grava o alerta com o estado do envio; nunca derruba a coleta."""
+        if self.store is None:
+            return
+        try:
+            self.store.insert_alert(alert, status, error)
+        except Exception as exc:      # banco travado não pode parar o monitor
+            self.last_webhook_error = f'falha ao gravar alerta: {exc}'
 
     # ----------------------------------------------------------------- webhook
     def webhook_config(self):
@@ -158,18 +181,21 @@ class AlertSystem:
             return None
         timeout = webhook.get('timeout') or 5.0
         if self.background:
-            threading.Thread(target=self._post, args=(url, payload, timeout),
+            threading.Thread(target=self._post, args=(alert, url, payload, timeout),
                              name='alert-webhook', daemon=True).start()
             return None
-        return self._post(url, payload, timeout)
+        return self._post(alert, url, payload, timeout)
 
-    def _post(self, url, payload, timeout):
+    def _post(self, alert, url, payload, timeout):
         try:
             self._sender(url, payload, timeout)
             self.last_webhook_error = None
+            status = 'sent'
         except Exception as exc:
             self.last_webhook_error = f'{type(exc).__name__}: {exc}'
+            status = 'failed'
         self.last_webhook_at = datetime.now().isoformat(timespec='seconds')
+        self._persist(alert, status, self.last_webhook_error)
         return self.last_webhook_error
 
     def _is_duplicate(self, alert_type):
@@ -182,6 +208,15 @@ class AlertSystem:
     # ------------------------------------------------------------------ consulta
     def get_alerts(self, limit=50):
         return self.alerts[-limit:]
+
+    def history(self, limit=50):
+        """Alertas gravados no banco (inclui os de execuções anteriores)."""
+        if self.store is not None:
+            try:
+                return self.store.load_alerts(limit)
+            except Exception:
+                pass
+        return self.get_alerts(limit)
 
     def clear_alerts(self):
         self.alerts = []
@@ -198,9 +233,16 @@ class AlertSystem:
         configured = bool(str(webhook.get('url') or '').strip())
         if fmt == 'telegram':
             configured = bool(webhook.get('telegram_bot_token') and webhook.get('telegram_chat_id'))
+        stored = None
+        if self.store is not None:
+            try:
+                stored = self.store.count_alerts()
+            except Exception:
+                stored = None
         return {
             'enabled': bool(self.config.get('enabled', True)),
             'count': len(self.alerts),
+            'stored': stored,
             'last': self.alerts[-1] if self.alerts else None,
             'webhook': {
                 'configured': configured,

@@ -41,6 +41,44 @@ from modules.paths import app_dir, resource_dir
 from modules.power_monitor import PowerMonitor
 
 
+def _iso_day(value):
+    """Valida uma data `AAAA-MM-DD`; devolve a própria string ou None."""
+    text = str(value or '').strip()
+    if not text:
+        return None
+    try:
+        datetime.strptime(text, '%Y-%m-%d')
+    except ValueError:
+        return None
+    return text
+
+
+def filter_records(records, days=0, start=None, end=None):
+    """Filtra amostras por intervalo de datas ou pelos últimos `days` dias.
+
+    `start`/`end` são inclusivos (dia inteiro). Sem intervalo e com `days` <= 0
+    devolve tudo, para a exportação poder cobrir todo o histórico.
+    """
+    records = list(records or [])
+    if start or end:
+        selected = []
+        for record in records:
+            day = str(record.get('timestamp') or '')[:10]
+            if not day:
+                continue
+            if start and day < start:
+                continue
+            if end and day > end:
+                continue
+            selected.append(record)
+        return selected
+    if days and int(days) > 0:
+        cutoff = (datetime.now() - timedelta(days=int(days))).isoformat(timespec='seconds')
+        return [record for record in records
+                if str(record.get('timestamp') or '') >= cutoff]
+    return records
+
+
 def _local_ipv4_addresses():
     """IPv4 desta máquina na rede local, para mostrar o endereço de acesso."""
     addresses = []
@@ -109,7 +147,17 @@ class PowerMonitorHandler(http.server.BaseHTTPRequestHandler):
         if route == '/api/info':
             return self._send_json(self.monitor.info())
         if route == '/api/alerts':
-            alerts = self.monitor.alert_system.get_alerts(50) if self.monitor.alert_system else []
+            query = parse_qs(parsed.query)
+            alerts = self.monitor.get_alerts(50)
+            # `meta=1` acrescenta o estado do webhook e do armazenamento, para o
+            # dashboard mostrar quando a notificação externa falhou; sem isso a
+            # resposta continua sendo a mesma lista de antes.
+            if (query.get('meta') or ['0'])[0] in ('1', 'true', 'yes'):
+                status = (self.monitor.alert_system.status()
+                          if self.monitor.alert_system else None)
+                return self._send_json({'alerts': alerts,
+                                        'webhook': (status or {}).get('webhook'),
+                                        'storage': self.monitor._storage_status()})
             return self._send_json(alerts)
         if route == '/api/collect':
             sample = self.monitor.collect_sample()
@@ -123,6 +171,11 @@ class PowerMonitorHandler(http.server.BaseHTTPRequestHandler):
             })
         if route == '/api/export':
             return self._export(parsed)
+        if route == '/vendor/chart.umd.min.js':
+            # Chart.js embutido: o dashboard abre sem internet e sem depender
+            # de CDN (arquivo em `vendor/`, também dentro do executável).
+            return self._serve_file('vendor/chart.umd.min.js',
+                                    'application/javascript; charset=utf-8')
         if route == '/favicon.ico':
             return self._send_body(b'', 'image/x-icon', status=204)
 
@@ -188,11 +241,18 @@ class PowerMonitorHandler(http.server.BaseHTTPRequestHandler):
             days = int((query.get('days') or ['30'])[0])
         except ValueError:
             return self._send_json({'error': 'days inválido'}, status=400)
+        raw_start = (query.get('start') or [''])[0]
+        raw_end = (query.get('end') or [''])[0]
+        start, end = _iso_day(raw_start), _iso_day(raw_end)
+        if raw_start and start is None:
+            return self._send_json({'error': 'start inválido (use AAAA-MM-DD)'}, status=400)
+        if raw_end and end is None:
+            return self._send_json({'error': 'end inválido (use AAAA-MM-DD)'}, status=400)
+        if start and end and start > end:
+            return self._send_json({'error': 'start depois de end'}, status=400)
 
-        records = self.monitor.get_history()
-        if days > 0:
-            cutoff = (datetime.now() - timedelta(days=days)).isoformat(timespec='seconds')
-            records = [r for r in records if str(r.get('timestamp') or '') >= cutoff]
+        records = filter_records(self.monitor.get_history(), days=days,
+                                 start=start, end=end)
         if not records:
             return self._send_json({'error': 'nenhuma amostra no período'}, status=404)
 
@@ -206,7 +266,11 @@ class PowerMonitorHandler(http.server.BaseHTTPRequestHandler):
 
         content_type = ('text/csv; charset=utf-8' if fmt == 'csv'
                         else 'application/json; charset=utf-8')
-        filename = f"powermonitor-{datetime.now().strftime('%Y-%m-%d')}.{fmt}"
+        if start or end:
+            suffix = f"{start or 'inicio'}_a_{end or 'hoje'}"
+        else:
+            suffix = datetime.now().strftime('%Y-%m-%d')
+        filename = f'powermonitor-{suffix}.{fmt}'
         return self._send_body(buffer.getvalue().encode('utf-8'), content_type,
                                headers={'Content-Disposition':
                                         f'attachment; filename="{filename}"'})

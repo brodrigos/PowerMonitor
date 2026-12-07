@@ -55,6 +55,7 @@ def build():
         '--noconfirm', '--clean', '--console',
         '--name', APP_NAME,
         '--add-data', f'index.html{separator}.',
+        '--add-data', f'vendor{separator}vendor',   # Chart.js local (sem CDN)
         '--collect-submodules', 'modules',
     ]
     for module in HIDDEN_IMPORTS:

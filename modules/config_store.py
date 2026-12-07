@@ -38,6 +38,9 @@ DEFAULTS = {
     'auto_calibration': {'enabled': True, 'min_pairs': 120, 'min_r2': 0.9,
                          'min_gain': 0.05},
     'profile': {},
+    # Retenção de amostras e alertas em dias (0 = guardar tudo); os totais
+    # por mês e dia não são apagados.
+    'retention_days': 0,
     # Servidor web (usado pelo serviço do Windows e por quem lê a configuração)
     'web': {'host': '0.0.0.0', 'port': 9090, 'verbose': False},
 }
@@ -125,6 +128,11 @@ def apply_to_monitor(monitor, config):
         return monitor
     if config.get('sample_interval'):
         monitor.config['sample_interval'] = max(0.5, float(config['sample_interval']))
+    if config.get('retention_days') is not None:
+        try:
+            monitor.config['retention_days'] = max(0, int(config['retention_days']))
+        except (TypeError, ValueError):
+            pass
     if config.get('alerts') is not None and monitor.alert_system is not None:
         monitor.alert_system.update_config(config['alerts'])
     if config.get('calibration'):

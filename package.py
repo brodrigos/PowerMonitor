@@ -31,6 +31,9 @@ def build():
         '--noconfirm', '--clean', '--windowed',
         '--name', APP_NAME,
         '--add-data', f'index.html{separator}.',
+        # Chart.js embutido (dashboard sem CDN): `vendor/` vai para a mesma
+        # pasta embutida, de onde `server.py` o serve em /vendor/.
+        '--add-data', f'vendor{separator}vendor',
         '--collect-submodules', 'modules',
         '--hidden-import', 'psutil',
         os.path.join(PROJECT_ROOT, 'main.py'),
