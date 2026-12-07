@@ -28,7 +28,7 @@ class FakeFramework:
         self.args = args
 
 
-def make_stubs(handler):
+def make_stubs(handler, status=(0, 4), status_error=None):
     """Cria os módulos win32* falsos e devolve o registro de chamadas."""
     calls = {'argv': [], 'dispatch': []}
 
@@ -52,9 +52,14 @@ def make_stubs(handler):
     servicemanager.PrepareToHostSingle = lambda cls: calls['dispatch'].append('PrepareToHostSingle')
     servicemanager.StartServiceCtrlDispatcher = lambda: calls['dispatch'].append('StartServiceCtrlDispatcher')
 
+    def query(name):
+        if status_error is not None:
+            raise status_error
+        return status
+
     win32serviceutil = types.ModuleType('win32serviceutil')
     win32serviceutil.ServiceFramework = FakeFramework
-    win32serviceutil.QueryServiceStatus = lambda name: (0, 4)
+    win32serviceutil.QueryServiceStatus = query
 
     def fake_handle(cls, serviceClassString=None, argv=None, **kwargs):
         calls['argv'].append(list(argv or []))
@@ -74,9 +79,9 @@ def make_stubs(handler):
 
 
 class ServiceWindowsTests(unittest.TestCase):
-    def load_service(self, handler=lambda: 0):
+    def load_service(self, handler=lambda: 0, status=(0, 1), status_error=None):
         """Importa service_windows.py com stubs de pywin32."""
-        stubs = make_stubs(handler)
+        stubs = make_stubs(handler, status=status, status_error=status_error)
         replaced = {}
         for name, module in stubs['modules'].items():
             replaced[name] = sys.modules.get(name)
@@ -110,12 +115,26 @@ class ServiceWindowsTests(unittest.TestCase):
         self.assertEqual(calls['config'], [('0.0.0.0', 8080)])
 
     def test_start_espera_o_servico_ficar_pronto(self):
-        module, calls = self.load_service()
+        module, calls = self.load_service(status=(0, 1))  # parado
         module.is_admin = lambda: True
 
         module.main(['start'])
 
         self.assertEqual(calls['argv'][0][1:], ['--wait', '15', 'start'])
+
+    def test_start_com_servico_ja_rodando_nao_e_erro(self):
+        module, calls = self.load_service(status=(0, 4))  # em execução
+        module.is_admin = lambda: True
+
+        self.assertEqual(module.main(['start']), 0)
+        self.assertEqual(calls['argv'], [])
+
+    def test_start_sem_servico_instalado_orienta_instalar(self):
+        module, calls = self.load_service(status_error=RuntimeError('não existe'))
+        module.is_admin = lambda: True
+
+        self.assertEqual(module.main(['start']), 1)
+        self.assertEqual(calls['argv'], [])
 
     def test_sem_admin_nao_chama_o_pywin32(self):
         module, calls = self.load_service()
@@ -140,7 +159,7 @@ class ServiceWindowsTests(unittest.TestCase):
         self.assertEqual(module.main(['remove']), 2)
 
     def test_status_nao_exige_admin(self):
-        module, calls = self.load_service()
+        module, calls = self.load_service(status=(0, 4))
         module.is_admin = lambda: False
 
         self.assertEqual(module.main(['status']), 0)

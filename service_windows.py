@@ -209,6 +209,19 @@ def _service_status():
     return 0
 
 
+def _start():
+    """Inicia o serviço tratando "já em execução" como sucesso."""
+    try:
+        state = win32serviceutil.QueryServiceStatus(SERVICE_NAME)[1]
+    except Exception:
+        print(f'{SERVICE_NAME}: não instalado. Rode "install" primeiro.')
+        return 1
+    if state == win32service.SERVICE_RUNNING:
+        print(f'{SERVICE_NAME}: já está em execução')
+        return 0
+    return _run(['--wait', str(START_TIMEOUT_SECONDS), 'start'])
+
+
 def _run(command_arguments):
     """Delega ao pywin32 e devolve o código de erro dele.
 
@@ -276,7 +289,7 @@ def main(argv=None):
         if not is_admin():
             print(_admin_hint())
             return 1
-        return _run(['--wait', str(START_TIMEOUT_SECONDS), 'start'])
+        return _start()
 
     if action == 'status':
         return _service_status()

@@ -66,6 +66,5 @@ Filename: "{app}\PowerMonitor.exe"; Description: "Abrir o {#AppName} agora"; Fla
 Filename: "{app}\service\PowerMonitorService.exe"; Parameters: "stop"; Flags: runhidden waituntilterminated; RunOnceId: "pararServico"
 Filename: "{app}\service\PowerMonitorService.exe"; Parameters: "remove"; Flags: runhidden waituntilterminated; RunOnceId: "removerServico"
 
-[UninstallDelete]
-Type: filesandordirs; Name: "{app}\data"
-Type: filesandordirs; Name: "{app}\service\data"
+; Histórico e configuração em data\ ficam de propósito: desinstalar não deve
+; apagar o consumo acumulado do usuário.
