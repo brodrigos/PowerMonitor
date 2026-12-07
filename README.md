@@ -103,21 +103,26 @@ python service_windows.py status   :: instalado? em execução?
 python service_windows.py debug    :: primeiro plano, útil para ver o erro no console
 ```
 
-Se o serviço não subir, o motivo fica em `data\logs\service.log` e no Visualizador de Eventos (origem `PowerMonitorService`).
+Se o serviço não subir, o motivo fica em `data\logs\service.log` e no Visualizador de Eventos (origem `PowerMonitorService`). O comando `status` retorna código 0 apenas quando o serviço está realmente em execução (parado ou inexistente devolve erro), o que permite usar em scripts.
+
+O desinstalador remove o serviço e o programa, mas **preserva `data\`** (histórico e configuração).
 
 Host e porta do serviço vêm de `data/config.json` (`"web": {"host": "0.0.0.0", "port": 8080}`), graváveis no próprio comando: `PowerMonitorService.exe install --host 0.0.0.0 --port 8080`. As variáveis `POWERMONITOR_HOST` e `POWERMONITOR_PORT` têm precedência. O padrão é `127.0.0.1:9090`, válido só nesta máquina — a API não tem autenticação. Logs em `data/logs/service.log`, ao lado do executável.
 
 ### Instalador
 
-O release traz um **instalador portátil**: extraia o ZIP com o botão direito → *Extrair Tudo* e rode o `instalar.bat` da pasta extraída (executá-lo de dentro do ZIP não funciona, porque o Windows extrai só o script para uma pasta temporária — o instalador detecta isso e avisa). Ele copia o app para `%LOCALAPPDATA%\PowerMonitor`, instala as dependências, pergunta se quer registrar o dashboard como serviço do Windows e cria o atalho no Menu Iniciar. Requer Python 3.9+ no PATH; `desinstalar.bat` remove o serviço, a pasta e o atalho.
+O release traz um **instalador portátil**: extraia o ZIP com o botão direito → *Extrair Tudo* e rode o `instalar.bat` da pasta extraída (executá-lo de dentro do ZIP não funciona, porque o Windows extrai só o script para uma pasta temporária — o instalador detecta isso e avisa). Ao escolher instalar o serviço, o script se reabre elevado pelo UAC e só anuncia sucesso depois de `status` confirmar que o serviço está em execução. Ele copia o app para `%LOCALAPPDATA%\PowerMonitor`, instala as dependências, pergunta se quer registrar o dashboard como serviço do Windows e cria o atalho no Menu Iniciar. Requer Python 3.9+ no PATH; `desinstalar.bat` remove o serviço, a pasta e o atalho.
 
-Para um instalador `.exe` tradicional, `installer/PowerMonitor.iss` (Inno Setup 6) empacota os dois executáveis do PyInstaller — a interface (`package.py`) e o serviço (`package_service.py`) — com a tarefa opcional de instalar o serviço. Ele precisa ser compilado **no Windows**, porque PyInstaller e pywin32 não fazem cross-compile:
+Para um instalador `.exe` tradicional, `installer/PowerMonitor.iss` (Inno Setup 6) empacota os dois executáveis do PyInstaller — a interface (`package.py`) e o serviço (`package_service.py`) — com a tarefa opcional de instalar o serviço, e avisa ao final se o serviço não ficou em execução. Ele precisa ser compilado **no Windows**, porque PyInstaller e pywin32 não fazem cross-compile:
 
 ```bat
 python package.py
 python package_service.py
 "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\PowerMonitor.iss
+python installer\make_zip.py
 ```
+
+Os dois arquivos de instalação são gerados automaticamente pelo workflow a cada tag `v*`, junto com a suíte de testes.
 
 ### API HTTP
 

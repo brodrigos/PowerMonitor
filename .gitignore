@@ -12,3 +12,4 @@ data/consumption_history.json
 .env
 .venv/
 venv/
+installer/Output/

@@ -26,6 +26,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pywin32 pyinstaller
 
+      - name: Testes
+        run: python -m unittest discover -s tests -v
+
       - name: Executável da interface gráfica
         run: python package.py
 
@@ -43,8 +46,19 @@ jobs:
           & $iscc "installer\PowerMonitor.iss"
           Get-ChildItem installer\Output
 
+      - name: ZIP do instalador portátil
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            python installer/make_zip.py --version "${GITHUB_REF_NAME#v}"
+          else
+            python installer/make_zip.py
+          fi
+
       - name: Publicar no release
         uses: softprops/action-gh-release@v2
         with:
-          files: installer/Output/PowerMonitorSetup-*.exe
+          files: |
+            installer/Output/PowerMonitorSetup-*.exe
+            installer/Output/PowerMonitor-*-instalador.zip
           fail_on_unmatched_files: true

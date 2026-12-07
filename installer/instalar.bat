@@ -9,7 +9,6 @@ rem Requer Python 3.9+ no PATH.
 
 set "DESTINO=%LOCALAPPDATA%\PowerMonitor"
 set "ORIGEM=%~dp0"
-set "ERRO=0"
 
 rem Segunda passada: relançado elevado (UAC) só para instalar o serviço.
 if /i "%~1"=="/servico" set "AUTO_SERVICO=1"
@@ -31,7 +30,9 @@ if errorlevel 1 goto erro_python
 
 echo Copiando arquivos ...
 if not exist "%DESTINO%" mkdir "%DESTINO%"
-robocopy "%ORIGEM%." "%DESTINO%" /E /NFL /NDL /NJH /NJS /NP >nul
+rem Exclui o que so existe num checkout de desenvolvimento (.git, .venv) e a
+rem pasta data do usuario, que nao deve ser sobrescrita pela instalacao.
+robocopy "%ORIGEM%." "%DESTINO%" /E /XD "%ORIGEM%.git" "%ORIGEM%.venv" "%ORIGEM%venv" "%ORIGEM%dist" "%ORIGEM%build" "%ORIGEM%data" "%ORIGEM%__pycache__" /XF *.pyc /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 goto erro_copia
 if not exist "%DESTINO%\main.py" goto erro_copia
 if not exist "%DESTINO%\requirements-windows.txt" goto erro_copia
@@ -76,14 +77,21 @@ echo Iniciando o servico ...
 python "%DESTINO%\service_windows.py" start
 if errorlevel 1 goto erro_servico
 
+rem status devolve 0 so quando o servico esta mesmo EM EXECUCAO: assim o
+rem instalador nao anuncia sucesso quando o servico sobe e morre em seguida.
 python "%DESTINO%\service_windows.py" status
+if errorlevel 1 goto erro_servico
 echo Dashboard: http://127.0.0.1:9090
 goto atalho
 
 :atalho
 echo.
 echo Criando atalho no Menu Iniciar ...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$w=New-Object -ComObject WScript.Shell; $s=$w.CreateShortcut([Environment]::GetFolderPath('Programs')+'\PowerMonitor.lnk'); $s.TargetPath='pythonw.exe'; $s.Arguments='\"%DESTINO%\main.py\"'; $s.WorkingDirectory='%DESTINO%'; $s.Save()"
+rem pythonw.exe absoluto: o atalho nao herda o PATH deste processo.
+set "PYTHONW="
+for /f "delims=" %%P in ('where pythonw 2^>nul') do if not defined PYTHONW set "PYTHONW=%%P"
+if not defined PYTHONW set "PYTHONW=pythonw.exe"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$w=New-Object -ComObject WScript.Shell; $q=[char]34; $s=$w.CreateShortcut([Environment]::GetFolderPath('Programs')+'\PowerMonitor.lnk'); $s.TargetPath='%PYTHONW%'; $s.Arguments=$q+'%DESTINO%\main.py'+$q; $s.WorkingDirectory='%DESTINO%'; $s.Save()"
 
 echo.
 echo Pronto. Instalado em "%DESTINO%".

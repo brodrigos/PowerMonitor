@@ -136,6 +136,15 @@ class ServiceWindowsTests(unittest.TestCase):
         self.assertEqual(module.main(['start']), 1)
         self.assertEqual(calls['argv'], [])
 
+    def test_admin_e_exigido_em_todas_as_acoes_de_controle(self):
+        module, calls = self.load_service()
+        module.is_admin = lambda: False
+
+        for action in ('install', 'start', 'stop', 'restart', 'remove'):
+            with self.subTest(action=action):
+                self.assertEqual(module.main([action]), 1)
+        self.assertEqual(calls['argv'], [])
+
     def test_sem_admin_nao_chama_o_pywin32(self):
         module, calls = self.load_service()
         module.is_admin = lambda: False
@@ -164,6 +173,19 @@ class ServiceWindowsTests(unittest.TestCase):
 
         self.assertEqual(module.main(['status']), 0)
         self.assertEqual(calls['argv'], [])
+
+    def test_status_parado_devolve_erro(self):
+        # o instalador decide por esse código se anuncia sucesso
+        module, _ = self.load_service(status=(0, 1))
+        module.is_admin = lambda: False
+
+        self.assertEqual(module.main(['status']), 1)
+
+    def test_status_sem_servico_instalado_devolve_erro(self):
+        module, _ = self.load_service(status_error=RuntimeError('não existe'))
+        module.is_admin = lambda: False
+
+        self.assertEqual(module.main(['status']), 1)
 
     def test_comando_desconhecido_falha(self):
         module, calls = self.load_service()

@@ -45,7 +45,7 @@ SERVICE_DISPLAY_NAME = 'PowerMonitor Pro'
 SERVICE_DESCRIPTION = ('Dashboard de consumo eletrico do PC: serve o dashboard e a '
                        'API HTTP em http://127.0.0.1:9090 '
                        '(host e porta em data/config.json).')
-SERVICE_COMMANDS = ('install', 'start', 'stop', 'restart', 'remove', 'debug', 'status')
+SERVICE_COMMANDS = ('stop', 'restart', 'remove', 'debug')
 ADMIN_COMMANDS = ('install', 'start', 'stop', 'restart', 'remove')
 START_TIMEOUT_SECONDS = 15
 
@@ -191,12 +191,23 @@ def _admin_hint():
             '       ou clique com o botão direito em instalar.bat → "Executar como administrador".')
 
 
-def _service_status():
-    """Mostra se o serviço existe e em que estado está (não exige admin)."""
+def _service_state():
+    """Estado do serviço, ou None quando não instalado/sem acesso."""
     try:
-        state = win32serviceutil.QueryServiceStatus(SERVICE_NAME)[1]
-    except Exception as exc:  # serviço inexistente ou sem acesso
-        print(f'{SERVICE_NAME}: não instalado ou inacessível ({exc})')
+        return win32serviceutil.QueryServiceStatus(SERVICE_NAME)[1]
+    except Exception:
+        return None
+
+
+def _service_status():
+    """Mostra o estado e devolve 0 só quando o serviço está em execução.
+
+    O instalador usa esse código para não anunciar "instalado" quando o
+    serviço foi criado mas morreu ao iniciar (porta ocupada, import etc.).
+    """
+    state = _service_state()
+    if state is None:
+        print(f'{SERVICE_NAME}: não instalado ou inacessível')
         return 1
     states = {
         win32service.SERVICE_RUNNING: 'em execução',
@@ -206,14 +217,13 @@ def _service_status():
         win32service.SERVICE_STOP_PENDING: 'parando',
     }
     print(f'{SERVICE_NAME}: {states.get(state, f"estado {state}")}')
-    return 0
+    return 0 if state == win32service.SERVICE_RUNNING else 1
 
 
 def _start():
     """Inicia o serviço tratando "já em execução" como sucesso."""
-    try:
-        state = win32serviceutil.QueryServiceStatus(SERVICE_NAME)[1]
-    except Exception:
+    state = _service_state()
+    if state is None:
         print(f'{SERVICE_NAME}: não instalado. Rode "install" primeiro.')
         return 1
     if state == win32service.SERVICE_RUNNING:

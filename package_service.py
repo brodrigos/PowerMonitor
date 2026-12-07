@@ -10,11 +10,15 @@ binário de serviço a partir de outro sistema operacional.
 """
 
 import os
-import shutil
 import subprocess
 import sys
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+from package import ensure_pyinstaller  # mesmo passo de instalação usado pela GUI
+
 APP_NAME = 'PowerMonitorService'
 
 # O pywin32 importa esses módulos de forma dinâmica; sem eles o serviço sobe e
@@ -42,14 +46,6 @@ def ensure_pywin32():
         print('       pip install -r requirements-windows.txt')
         return False
     return True
-
-
-def ensure_pyinstaller():
-    if shutil.which('pyinstaller'):
-        return True
-    print('PyInstaller não encontrado; instalando no interpretador atual...')
-    result = subprocess.run([sys.executable, '-m', 'pip', 'install', 'pyinstaller'])
-    return result.returncode == 0
 
 
 def build():

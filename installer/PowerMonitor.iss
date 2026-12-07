@@ -10,7 +10,7 @@
 ;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\PowerMonitor.iss
 
 #define AppName "PowerMonitor Pro"
-#define AppVersion "1.0.2"
+#define AppVersion "1.0.3"
 #define AppPublisher "brodrigos"
 #define AppUrl "https://github.com/brodrigos/PowerMonitor"
 
@@ -61,6 +61,36 @@ Name: "{autodesktop}\PowerMonitor"; Filename: "{app}\PowerMonitor.exe"; Tasks: d
 Filename: "{app}\service\PowerMonitorService.exe"; Parameters: "install"; Flags: runhidden waituntilterminated; Tasks: servico; StatusMsg: "Instalando o serviço do Windows..."
 Filename: "{app}\service\PowerMonitorService.exe"; Parameters: "start"; Flags: runhidden waituntilterminated; Tasks: servico; StatusMsg: "Iniciando o serviço..."
 Filename: "{app}\PowerMonitor.exe"; Description: "Abrir o {#AppName} agora"; Flags: nowait postinstall skipifsilent
+
+[Code]
+{ O servico pode ser criado e morrer logo depois (porta ocupada, import).
+  Sem esta checagem o instalador terminaria dizendo que deu tudo certo. }
+function ServiceIsRunning: Boolean;
+var
+  ResultCode: Integer;
+  Attempt: Integer;
+begin
+  Result := False;
+  for Attempt := 1 to 5 do
+  begin
+    if Exec(ExpandConstant('{app}\service\PowerMonitorService.exe'), 'status', '',
+            SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
+    begin
+      Result := True;
+      Exit;
+    end;
+    Sleep(1000);
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssPostInstall) and WizardIsTaskSelected('servico') and not ServiceIsRunning then
+    MsgBox('O servico foi instalado mas nao esta em execucao: o dashboard nao vai responder.' + #13#10 +
+           'Veja ' + ExpandConstant('{app}\service\data\logs\service.log') + ' e rode' + #13#10 +
+           '"PowerMonitorService.exe debug" num prompt como Administrador.',
+           mbError, MB_OK);
+end;
 
 [UninstallRun]
 Filename: "{app}\service\PowerMonitorService.exe"; Parameters: "stop"; Flags: runhidden waituntilterminated; RunOnceId: "pararServico"
