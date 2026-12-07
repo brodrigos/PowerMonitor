@@ -145,6 +145,7 @@
             grid-template-columns: 1fr 1fr;
             gap: 16px;
             margin-bottom: 24px;
+            min-width: 0;
         }
         @media (max-width: 900px) { .charts-grid { grid-template-columns: 1fr; } }
 
@@ -154,6 +155,9 @@
             border-radius: 16px;
             padding: 20px;
             backdrop-filter: blur(10px);
+            /* Sem isto o item da grade herda a largura mínima do canvas/título
+               e passa da coluna quando a janela é estreita. */
+            min-width: 0;
         }
         .chart-box h3 {
             font-size: 14px;
@@ -165,6 +169,28 @@
         .chart-container { position: relative; height: 250px; }
         .chart-container.monthly { height: 300px; }
         .chart-container.daily { height: 260px; }
+        .chart-container canvas { display: block; max-width: 100%; }
+
+        /* Tablet e celular: o cabeçalho deixa de dividir a linha com o selo
+           de status (que era empurrado para fora da tela) e as margens
+           internas diminuem para o texto dos cartões caber sem aperto. */
+        @media (max-width: 600px) {
+            .app { padding: 12px; }
+            .header {
+                flex-direction: column;
+                align-items: flex-start;
+                gap: 12px;
+                padding: 16px 18px;
+            }
+            .header h1 { font-size: 22px; }
+            .header h1::before { font-size: 24px; }
+            .card { padding: 18px; }
+            .card-icon { font-size: 26px; margin-bottom: 8px; }
+            .chart-box { padding: 14px; }
+            .chart-box h3 { font-size: 12px; letter-spacing: 0.5px; }
+            .chart-container { height: 200px; }
+            .chart-container.monthly, .chart-container.daily { height: 220px; }
+        }
 
         /* Relatório mensal / diário */
         .monthly-box { margin-bottom: 24px; }
