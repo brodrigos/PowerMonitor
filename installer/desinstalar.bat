@@ -32,3 +32,5 @@ del "%APPDATA%\Microsoft\Windows\Start Menu\Programs\PowerMonitor.lnk" >nul 2>nu
 echo.
 echo PowerMonitor Pro removido.
 pause
+rem pause devolve 1 quando nao ha console (CI, script); o resultado real e 0.
+exit /b 0
