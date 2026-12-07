@@ -122,7 +122,12 @@
             font-weight: 700;
             line-height: 1;
             margin-bottom: 4px;
+            /* O valor nunca quebra em duas linhas (isso deixava o cartão mais
+               alto que os vizinhos); quem cede é a fonte, em setCardValue. */
+            white-space: nowrap;
         }
+        .card-value.long { font-size: 26px; }
+        .card-value.xlong { font-size: 20px; }
         .card.power .card-value { color: #ffaa00; }
         .card.cpu .card-value { color: #00ff96; }
         .card.gpu .card-value { color: #00b4ff; }
@@ -583,6 +588,17 @@
         let pricePerKwh = 0;
         let connected = false;
         const num = (value, digits = 1) => (Number(value) || 0).toFixed(digits);
+        // Escreve o valor do cartão e, se ele não couber na largura, diminui a
+        // fonte em vez de quebrar em duas linhas (o que deixava o cartão mais
+        // alto que os vizinhos). A medida é em pixels, então vale também com
+        // a janela estreita, quando os cartões ficam com a largura mínima.
+        const setCardValue = (id, text) => {
+            const element = document.getElementById(id);
+            element.textContent = text;
+            element.classList.remove('long', 'xlong');
+            if (element.scrollWidth > element.clientWidth + 1) element.classList.add('long');
+            if (element.scrollWidth > element.clientWidth + 1) element.classList.add('xlong');
+        };
         const MESES = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
         const monthLabel = (value) => {
             const parts = String(value || '').split('-');
@@ -639,19 +655,19 @@
                 pricePerKwh = Number(stats.price_per_kwh) || 0;
 
                 // Cartões mostram o estado ATUAL (antes exibiam médias rotuladas como "Carga")
-                document.getElementById('cardPower').textContent = num(stats.current_power_watts) + ' W';
-                document.getElementById('cardCpu').textContent = num(stats.current_cpu_percent) + '%';
-                document.getElementById('cardGpu').textContent = num(stats.current_gpu_percent) + '%';
-                document.getElementById('cardRam').textContent = num(stats.current_ram_percent) + '%';
-                document.getElementById('cardEnergy').textContent = num(stats.total_energy_kwh, 4) + ' kWh';
-                document.getElementById('cardTemp').textContent =
-                    stats.cpu_temp === null || stats.cpu_temp === undefined ? 'N/A' : num(stats.cpu_temp) + '°C';
+                setCardValue('cardPower', num(stats.current_power_watts) + ' W');
+                setCardValue('cardCpu', num(stats.current_cpu_percent) + '%');
+                setCardValue('cardGpu', num(stats.current_gpu_percent) + '%');
+                setCardValue('cardRam', num(stats.current_ram_percent) + '%');
+                setCardValue('cardEnergy', num(stats.total_energy_kwh, 2) + ' kWh');
+                setCardValue('cardTemp', stats.cpu_temp === null || stats.cpu_temp === undefined
+                    ? 'N/A' : num(stats.cpu_temp) + '°C');
 
                 // Custo de hoje: nunca inventa número quando o preço do kWh não está configurado
                 const today = stats.today || {};
                 const todayCost = hasPrice() ? today.cost : null;
-                document.getElementById('cardCost').textContent =
-                    todayCost === null || todayCost === undefined ? '—' : money(todayCost);
+                setCardValue('cardCost',
+                    todayCost === null || todayCost === undefined ? '—' : money(todayCost));
                 document.getElementById('cardCostSub').textContent = hasPrice()
                     ? 'Hoje · ' + currency.code
                     : 'Preço do kWh não configurado';
