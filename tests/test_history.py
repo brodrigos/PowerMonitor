@@ -146,6 +146,27 @@ class HistoryStoreTests(unittest.TestCase):
         # O dia não existia no arquivo antigo: é reconstruído da amostra.
         self.assertEqual(monitor.get_daily_summary()[0]['date'], '2026-11-30')
 
+    def test_json_antigo_e_importado_uma_vez_so(self):
+        legacy = os.path.join(self.directory.name, 'consumption_history.json')
+        payload = {'version': 3, 'energy_kwh': 1.0,
+                   'records': [_record('2026-11-30T10:00:00', 100.0)]}
+        with open(legacy, 'w', encoding='utf-8') as handle:
+            json.dump(payload, handle)
+
+        monitor = self.monitor()
+        monitor._load_history()
+        self.assertTrue(monitor.store.get_meta('migrated_from'))
+        # A retenção (ou o limite de horas) apaga a hora antiga...
+        monitor.store.prune(hours_before='2100-01-01T00')
+        self.assertEqual(monitor.store.load_buckets('hour'), {})
+
+        # ...e um novo início não pode reimportar o JSON e ressuscitá-la.
+        reaberto = self.monitor()
+        reaberto._load_history()
+
+        self.assertEqual(reaberto.store.load_buckets('hour'), {})
+        self.assertTrue(os.path.exists(legacy), 'o JSON antigo não deve ser apagado')
+
     def test_storage_file_json_aponta_para_o_banco_e_para_o_legado(self):
         monitor = PowerMonitor({'storage_file': os.path.join(self.directory.name, 'h.json')})
 

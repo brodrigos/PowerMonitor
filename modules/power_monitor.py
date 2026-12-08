@@ -506,7 +506,14 @@ class PowerMonitor:
         try:
             self.store.ensure()
             legacy = self.legacy_storage_file
-            if self.store.count_samples() == 0 and os.path.exists(legacy):
+            # A importação roda uma única vez: depois dela a tabela `samples`
+            # fica vazia de propósito, então `count_samples()` não distingue
+            # "nunca importado" de "já importado". Sem a marca, o JSON antigo
+            # seria reimportado a cada início e traria de volta horas que a
+            # retenção (ou `max_records`) já tinha descartado.
+            if (self.store.count_samples() == 0
+                    and not self.store.get_meta('migrated_from')
+                    and os.path.exists(legacy)):
                 self._import_legacy(legacy)
 
             # Bancos da versão anterior ainda têm a tabela `samples`. Agrega

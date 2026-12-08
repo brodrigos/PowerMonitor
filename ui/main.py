@@ -340,10 +340,12 @@ class PowerMonitorApp:
         self.value_labels['ram'].config(text=f'{ram:.0f}%', fg=_color_for_load(ram, 75, 90))
         self.value_labels['energy'].config(text=f'{stats["total_energy_kwh"]:.4f} kWh',
                                            fg=FG)
-        confidence = {'alta': 'Alta (±8%)', 'media': 'Média (±15%)', 'baixa': 'Baixa (±25%)'}
+        confidence = {'alta': 'Alta (±8%)', 'media': 'Média (±15%)', 'baixa': 'Baixa (±25%)',
+                      'agregado': 'Média por hora'}
         self.value_labels['accuracy'].config(
             text=confidence.get(stats['accuracy'], stats['accuracy']),
-            fg=GOOD if stats['accuracy'] == 'alta' else WARN if stats['accuracy'] == 'media' else BAD,
+            fg=(GOOD if stats['accuracy'] == 'alta'
+                else WARN if stats['accuracy'] in ('media', 'agregado') else BAD),
         )
 
         self._chart_data.append((sample['timestamp'][11:19], power, cpu))
