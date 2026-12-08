@@ -22,6 +22,7 @@ import argparse
 import http.server
 import io
 import json
+import math
 import os
 import socket
 import socketserver
@@ -38,7 +39,9 @@ if PROJECT_ROOT not in sys.path:
 from modules.config_store import apply_to_monitor, load_config, update_config
 from modules.data_exporter import DataExporter
 from modules.paths import app_dir, resource_dir
+from modules.power_model import normalise_psu_rating
 from modules.power_monitor import PowerMonitor
+from modules.version import __version__
 
 
 def _iso_day(value):
@@ -77,6 +80,327 @@ def filter_records(records, days=0, start=None, end=None):
         return [record for record in records
                 if str(record.get('timestamp') or '') >= cutoff]
     return records
+
+
+WEB_PSU_RATINGS = ('80plus', 'bronze', 'silver', 'gold', 'platinum', 'titanium')
+WEB_PLUG_TYPES = ('shelly', 'tasmota', 'generic')
+WEBHOOK_FORMATS = ('generic', 'discord', 'slack', 'telegram')
+
+
+def _number(value, label, minimum=None, maximum=None, integer=False):
+    """Converte e valida um número vindo do formulário web."""
+    if isinstance(value, bool) or value is None or str(value).strip() == '':
+        raise ValueError(f'{label}: informe um número.')
+    try:
+        number = float(str(value).strip().replace(',', '.'))
+    except (TypeError, ValueError):
+        raise ValueError(f'{label}: informe um número.')
+    if not math.isfinite(number):
+        raise ValueError(f'{label}: número inválido.')
+    if minimum is not None and number < minimum:
+        raise ValueError(f'{label}: mínimo {minimum}.')
+    if maximum is not None and number > maximum:
+        raise ValueError(f'{label}: máximo {maximum}.')
+    if integer:
+        if number != int(number):
+            raise ValueError(f'{label}: use um número inteiro.')
+        return int(number)
+    return number
+
+
+def _boolean(value, label):
+    """Aceita booleano do JSON e também as formas que um formulário manda."""
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in ('true', '1', 'sim', 'yes', 'on'):
+        return True
+    if text in ('false', '0', 'nao', 'não', 'no', 'off'):
+        return False
+    raise ValueError(f'{label}: use verdadeiro ou falso.')
+
+
+def _http_url(value, label, required=False):
+    text = str(value or '').strip()
+    if not text:
+        if required:
+            raise ValueError(f'{label}: informe uma URL.')
+        return ''
+    parsed = urlparse(text)
+    if parsed.scheme not in ('http', 'https') or not parsed.netloc:
+        raise ValueError(f'{label}: use uma URL http:// ou https://.')
+    return text
+
+
+def _deep_copy(value):
+    return json.loads(json.dumps(value))
+
+
+def _config_payload(monitor):
+    """Estado que o dashboard precisa para preencher as duas janelas."""
+    alerts = {}
+    if monitor.alert_system is not None:
+        alerts = _deep_copy(monitor.alert_system.config)
+        webhook = dict(alerts.get('webhook') or {})
+        token_set = bool(str(webhook.get('telegram_bot_token') or '').strip())
+        # O token não volta para o navegador: a API não tem login e qualquer
+        # máquina na rede poderia lê-lo. O formulário mantém o valor atual
+        # quando o campo é enviado vazio.
+        webhook['telegram_bot_token'] = ''
+        webhook['telegram_bot_token_set'] = token_set
+        alerts['webhook'] = webhook
+    profile = _deep_copy(monitor.profile)
+    psu = profile.get('psu') if isinstance(profile, dict) else None
+    if isinstance(psu, dict):
+        # O formulário só conhece as chaves canônicas; uma configuração antiga
+        # com "80+ Gold" continua abrindo com a opção Gold selecionada.
+        psu['rating'] = normalise_psu_rating(psu.get('rating'))
+    return {
+        'version': __version__,
+        'sample_interval': monitor.config.get('sample_interval'),
+        'retention_days': monitor.config.get('retention_days', 0),
+        'cost': dict(monitor.cost),
+        'profile': profile,
+        'calibration': dict(monitor.model.calibration),
+        'plug': dict(monitor.plug.config),
+        'alerts': alerts,
+        'storage': monitor._storage_status(),
+    }
+
+
+def _validate_web_config(monitor, data):
+    """Valida o JSON do formulário e devolve (atualizações, erros).
+
+    Só as chaves enviadas são alteradas; o resto da configuração fica como
+    está. Os erros são acumulados para o formulário mostrar todos de uma vez.
+    """
+    updates = {}
+    errors = []
+
+    def number(target, key, value, label, minimum=None, maximum=None, integer=False):
+        try:
+            target[key] = _number(value, label, minimum, maximum, integer)
+        except ValueError as exc:
+            errors.append(str(exc))
+
+    if 'sample_interval' in data:
+        target = {}
+        number(target, 'sample_interval', data['sample_interval'],
+               'Intervalo de amostragem', 0.5, 3600)
+        updates.update(target)
+
+    if 'retention_days' in data:
+        target = {}
+        number(target, 'retention_days', data['retention_days'],
+               'Retenção', 0, 36500, integer=True)
+        updates.update(target)
+
+    raw_cost = data.get('cost')
+    if raw_cost is not None:
+        if not isinstance(raw_cost, dict):
+            errors.append('Custo: envie um objeto com price_per_kwh e currency.')
+        else:
+            cost = {}
+            if 'price_per_kwh' in raw_cost:
+                number(cost, 'price_per_kwh', raw_cost['price_per_kwh'],
+                       'Preço do kWh', 0, 1000)
+            raw_currency = raw_cost.get('currency')
+            code = None
+            if isinstance(raw_currency, dict):
+                code = raw_currency.get('code')
+            elif raw_currency is not None:
+                code = raw_currency
+            if code is not None:
+                code = str(code).strip().upper()
+                if len(code) != 3 or not code.isalpha():
+                    errors.append('Moeda: use o código ISO de 3 letras (ex.: USD).')
+                else:
+                    cost['currency'] = {'code': code, 'symbol': ''}
+            if cost:
+                updates['cost'] = cost
+
+    raw_profile = data.get('profile')
+    if raw_profile is not None:
+        if not isinstance(raw_profile, dict):
+            errors.append('Perfil: envie um objeto.')
+        else:
+            profile = {}
+            sections = (
+                ('cpu', (('tdp_watts', 'TDP da CPU', 0, 5000),)),
+                ('gpu', (('tdp_watts', 'TDP da GPU', 0, 5000),)),
+                ('psu', (('watts', 'Potência da fonte', 0, 10000),)),
+            )
+            for section, fields in sections:
+                raw_section = raw_profile.get(section)
+                if raw_section is None:
+                    continue
+                if not isinstance(raw_section, dict):
+                    errors.append(f'Perfil {section}: envie um objeto.')
+                    continue
+                for key, label, minimum, maximum in fields:
+                    if key in raw_section:
+                        number(profile.setdefault(section, {}), key,
+                               raw_section[key], label, minimum, maximum)
+                if section == 'psu' and 'rating' in raw_section:
+                    rating = str(raw_section['rating'] or '').strip().lower()
+                    if rating not in WEB_PSU_RATINGS:
+                        errors.append('Selo da fonte: use ' + ', '.join(WEB_PSU_RATINGS) + '.')
+                    else:
+                        profile.setdefault('psu', {})['rating'] = rating
+            if 'monitor_watts' in raw_profile:
+                number(profile, 'monitor_watts', raw_profile['monitor_watts'],
+                       'Potência do monitor', 0, 2000)
+            if profile:
+                updates['profile'] = profile
+
+    raw_calibration = data.get('calibration')
+    if raw_calibration is not None:
+        if not isinstance(raw_calibration, dict):
+            errors.append('Calibração: envie um objeto.')
+        else:
+            calibration = {}
+            if 'scale' in raw_calibration:
+                number(calibration, 'scale', raw_calibration['scale'],
+                       'Escala de calibração', 0.5, 2.0)
+            if 'offset_watts' in raw_calibration:
+                number(calibration, 'offset_watts', raw_calibration['offset_watts'],
+                       'Offset de calibração', -200, 200)
+            if calibration:
+                updates['calibration'] = calibration
+
+    raw_plug = data.get('plug')
+    if raw_plug is not None:
+        if not isinstance(raw_plug, dict):
+            errors.append('Tomada: envie um objeto.')
+        else:
+            plug = dict(monitor.plug.config)
+            if 'url' in raw_plug:
+                try:
+                    plug['url'] = _http_url(raw_plug['url'], 'Tomada (URL)')
+                except ValueError as exc:
+                    errors.append(str(exc))
+            if 'type' in raw_plug:
+                kind = str(raw_plug['type'] or '').strip().lower()
+                if kind not in WEB_PLUG_TYPES:
+                    errors.append('Tomada: use ' + ', '.join(WEB_PLUG_TYPES) + '.')
+                else:
+                    plug['type'] = kind
+            plug['enabled'] = bool(str(plug.get('url') or '').strip())
+            updates['plug'] = plug
+
+    raw_alerts = data.get('alerts')
+    if raw_alerts is not None:
+        if not isinstance(raw_alerts, dict):
+            errors.append('Alertas: envie um objeto.')
+        else:
+            current = {}
+            if monitor.alert_system is not None:
+                current = _deep_copy(monitor.alert_system.config)
+            alerts = dict(current)
+            if 'enabled' in raw_alerts:
+                try:
+                    alerts['enabled'] = _boolean(raw_alerts['enabled'], 'Alertas ativos')
+                except ValueError as exc:
+                    errors.append(str(exc))
+            numeric = (
+                ('max_power_watts', 'Potência máxima', 0, 100000, False),
+                ('max_temperature', 'Temperatura máxima', 0, 150, False),
+                ('max_cpu_percent', 'CPU máxima', 0, 100, False),
+                ('max_ram_percent', 'RAM máxima', 0, 100, False),
+                ('alert_cooldown', 'Intervalo entre alertas', 0, 86400, False),
+                ('power_sustained_samples', 'Amostras consecutivas', 1, 100, True),
+                ('max_alerts', 'Máximo de alertas', 1, 10000, True),
+            )
+            for key, label, minimum, maximum, integer in numeric:
+                if key in raw_alerts:
+                    number(alerts, key, raw_alerts[key], label,
+                           minimum, maximum, integer)
+            raw_webhook = raw_alerts.get('webhook')
+            if raw_webhook is not None:
+                if not isinstance(raw_webhook, dict):
+                    errors.append('Webhook: envie um objeto.')
+                else:
+                    webhook = dict(alerts.get('webhook') or {})
+                    if 'format' in raw_webhook:
+                        fmt = str(raw_webhook['format'] or '').strip().lower()
+                        if fmt not in WEBHOOK_FORMATS:
+                            errors.append('Webhook: formato inválido.')
+                        else:
+                            webhook['format'] = fmt
+                    if 'url' in raw_webhook:
+                        try:
+                            webhook['url'] = _http_url(raw_webhook['url'], 'Webhook (URL)')
+                        except ValueError as exc:
+                            errors.append(str(exc))
+                    if 'timeout' in raw_webhook:
+                        timeout = {}
+                        number(timeout, 'timeout', raw_webhook['timeout'],
+                               'Timeout do webhook', 1, 60)
+                        webhook.update(timeout)
+                    if 'telegram_chat_id' in raw_webhook:
+                        webhook['telegram_chat_id'] = str(
+                            raw_webhook['telegram_chat_id'] or '').strip()
+                    if 'telegram_bot_token' in raw_webhook:
+                        token = str(raw_webhook['telegram_bot_token'] or '').strip()
+                        if token:
+                            webhook['telegram_bot_token'] = token
+                        # Vazio preserva o token que já estava gravado.
+                    alerts['webhook'] = webhook
+            updates['alerts'] = alerts
+
+    return updates, errors
+
+
+def _profile_paths(profile):
+    """Achata o perfil para o formato aceito por `PowerMonitor.update_settings`."""
+    paths = {}
+    for key, value in (profile or {}).items():
+        if isinstance(value, dict):
+            for child, child_value in value.items():
+                paths[f'{key}.{child}'] = child_value
+        else:
+            paths[key] = value
+    return paths
+
+
+def _apply_web_config(monitor, updates):
+    if 'sample_interval' in updates:
+        monitor.update_settings(sample_interval=updates['sample_interval'])
+    if 'retention_days' in updates:
+        monitor.config['retention_days'] = int(updates['retention_days'])
+    if 'calibration' in updates:
+        monitor.update_settings(calibration=updates['calibration'])
+    if 'profile' in updates:
+        monitor.update_settings(profile_updates=_profile_paths(updates['profile']))
+    if 'cost' in updates:
+        cost = updates['cost']
+        currency = cost.get('currency') or {}
+        monitor.set_cost(cost.get('price_per_kwh'), currency.get('code'), '')
+    if 'plug' in updates:
+        monitor.plug.update_config(updates['plug'])
+        monitor.config['plug'] = dict(monitor.plug.config)
+    if 'alerts' in updates and monitor.alert_system is not None:
+        monitor.alert_system.update_config(updates['alerts'])
+
+
+def _persist_web_config(monitor, updates):
+    """Monta só o que foi alterado, já normalizado pelo monitor."""
+    payload = {}
+    if 'sample_interval' in updates:
+        payload['sample_interval'] = updates['sample_interval']
+    if 'retention_days' in updates:
+        payload['retention_days'] = updates['retention_days']
+    if 'calibration' in updates:
+        payload['calibration'] = dict(monitor.model.calibration)
+    if 'profile' in updates:
+        payload['profile'] = updates['profile']
+    if 'cost' in updates:
+        payload['cost'] = dict(monitor.cost)
+    if 'plug' in updates:
+        payload['plug'] = dict(monitor.plug.config)
+    if 'alerts' in updates:
+        payload['alerts'] = updates['alerts']
+    return payload
 
 
 def _local_ipv4_addresses():
@@ -146,6 +470,10 @@ class PowerMonitorHandler(http.server.BaseHTTPRequestHandler):
             return self._send_json(self.monitor.get_process_list(10))
         if route == '/api/info':
             return self._send_json(self.monitor.info())
+        if route == '/api/config':
+            if self.monitor is None:
+                return self._send_json({'error': 'monitor indisponível'}, status=503)
+            return self._send_json(_config_payload(self.monitor))
         if route == '/api/alerts':
             query = parse_qs(parsed.query)
             alerts = self.monitor.get_alerts(50)
@@ -182,12 +510,16 @@ class PowerMonitorHandler(http.server.BaseHTTPRequestHandler):
         return self._send_json({'error': 'rota não encontrada', 'path': parsed.path}, status=404)
 
     def do_POST(self):
+        parsed = urlparse(self.path)
+        route = parsed.path.rstrip('/') or '/'
+        if route == '/api/config':
+            return self._save_config()
         return self._send_json({'error': 'métodos de escrita não são suportados'}, status=405)
 
     def do_OPTIONS(self):
         self.send_response(204)
         self.send_header('Content-Length', '0')
-        self.send_header('Allow', 'GET, OPTIONS')
+        self.send_header('Allow', 'GET, POST, OPTIONS')
         self._cors_headers()
         self.end_headers()
 
@@ -199,7 +531,7 @@ class PowerMonitorHandler(http.server.BaseHTTPRequestHandler):
     def _cors_headers(self):
         if getattr(self.server, 'allow_cors', False):
             self.send_header('Access-Control-Allow-Origin', '*')
-            self.send_header('Access-Control-Allow-Methods', 'GET, OPTIONS')
+            self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
             self.send_header('Access-Control-Allow-Headers', 'Content-Type')
 
     def _send_body(self, body, content_type, status=200, cache='no-store', headers=None):
@@ -214,6 +546,53 @@ class PowerMonitorHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         if body:
             self.wfile.write(body)
+
+    def _read_json(self):
+        """Lê um corpo JSON pequeno; o formulário web é o único cliente."""
+        content_type = (self.headers.get('Content-Type') or '').split(';', 1)[0].strip().lower()
+        if content_type != 'application/json':
+            raise ValueError('Envie JSON com Content-Type: application/json.')
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+        except (TypeError, ValueError):
+            raise ValueError('Content-Length inválido.')
+        if length <= 0:
+            raise ValueError('Corpo vazio.')
+        if length > 1_000_000:
+            raise ValueError('Corpo grande demais.')
+        try:
+            data = json.loads(self.rfile.read(length).decode('utf-8'))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise ValueError('JSON inválido.')
+        if not isinstance(data, dict):
+            raise ValueError('O JSON deve ser um objeto.')
+        return data
+
+    def _save_config(self):
+        """Aplica e persiste as configurações enviadas pelo dashboard."""
+        if self.monitor is None:
+            return self._send_json({'error': 'monitor indisponível'}, status=503)
+        try:
+            data = self._read_json()
+        except ValueError as exc:
+            return self._send_json({'error': str(exc)}, status=400)
+
+        updates, errors = _validate_web_config(self.monitor, data)
+        if errors:
+            return self._send_json({'error': 'Configuração inválida.',
+                                    'fields': errors}, status=400)
+        if not updates:
+            return self._send_json({'error': 'Nenhuma configuração enviada.'}, status=400)
+
+        try:
+            _apply_web_config(self.monitor, updates)
+            update_config(_persist_web_config(self.monitor, updates))
+        except (OSError, TypeError, ValueError) as exc:
+            return self._send_json({'error': f'Falha ao salvar: {exc}'}, status=500)
+
+        payload = _config_payload(self.monitor)
+        payload['ok'] = True
+        return self._send_json(payload)
 
     def _send_json(self, payload, status=200):
         body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
@@ -309,7 +688,11 @@ class PowerMonitorServer:
             merged = dict(user_config)
             merged.update(self.monitor_config)
             self.monitor = PowerMonitor(
-                {'sample_interval': merged.get('sample_interval', 3)},
+                # O dashboard é a interface principal: grava cada amostra no
+                # SQLite em vez de esperar o lote de 20 usado pela CLI/GUI.
+                # Assim o histórico não se perde se o serviço for interrompido.
+                {'sample_interval': merged.get('sample_interval', 3),
+                 'persist_every': 1},
                 calibration_sink=lambda calibration: update_config(
                     {'calibration': calibration}))
             apply_to_monitor(self.monitor, user_config)
@@ -330,7 +713,8 @@ class PowerMonitorServer:
             self._started = True
 
             display_host = 'localhost' if self.host in ('0.0.0.0', '127.0.0.1', '::', '') else self.host
-            print(f'PowerMonitor Pro em http://{display_host}:{self.port}')
+            print(f'PowerMonitor Pro {__version__} em http://{display_host}:{self.port}')
+            print(f'  histórico SQLite: {self.monitor.db_path}')
             if self.host in ('0.0.0.0', ''):
                 for address in _local_ipv4_addresses():
                     print(f'  outro PC na mesma rede: http://{address}:{self.port}')

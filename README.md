@@ -84,6 +84,14 @@ python test_console.py         # verificação rápida de todo o fluxo
 python -m unittest discover -s tests -v
 ```
 
+### Configuração e alertas pelo dashboard
+
+O dashboard web é a interface completa do app: os botões **⚙️ Configurações** e **⚠️ Alertas** no cabeçalho gravam em `data/config.json` e valem imediatamente para o servidor.
+
+Em **Configurações** ficam o intervalo de amostragem, a retenção, o perfil (TDP da CPU/GPU, fonte e selo 80 PLUS, monitor), a calibração, o **preço do kWh com a moeda** (USD por padrão: `0.17` significa US$ 0,17/kWh) e a tomada inteligente. Em **Alertas** ficam os limites de potência, temperatura, CPU e RAM, o cooldown, as amostras consecutivas e o webhook (Discord, Slack, Telegram ou genérico). O token do Telegram não volta pela API; deixe o campo vazio para manter o que já está gravado.
+
+O histórico e os alertas continuam no SQLite (`data/consumption_history.db`). A linha "Histórico em sqlite" no rodapé de Configurações mostra o arquivo e a quantidade de amostras. A API não tem autenticação: faça essas alterações em uma rede confiável.
+
 ### Serviço do Windows (dashboard sem janela)
 
 Para deixar o dashboard sempre no ar, sem nenhuma janela aberta, existe um serviço nativo do Windows (`service_windows.py`). Ele roda o mesmo servidor do `--web`; a interface Tkinter não entra no serviço porque um serviço não tem sessão de usuário.

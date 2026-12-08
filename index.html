@@ -278,6 +278,164 @@
         .webhook-hint { font-size: 12px; color: rgba(255,255,255,0.35); margin-bottom: 12px; }
         .webhook-hint.error { color: #f87171; }
 
+        /* Cabeçalho: ações e versão */
+        .header-actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
+        .header-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 9px 14px;
+            border-radius: 10px;
+            border: 1px solid rgba(255,255,255,0.12);
+            background: rgba(255,255,255,0.05);
+            color: #dfe7ff;
+            font: inherit;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+        .header-btn:hover { background: rgba(0,180,255,0.12); border-color: rgba(0,180,255,0.35); }
+        .header h1 .version {
+            margin-left: 2px;
+            font-size: 13px;
+            font-weight: 600;
+            letter-spacing: 0.5px;
+            color: rgba(255,255,255,0.55);
+            -webkit-text-fill-color: rgba(255,255,255,0.55);
+        }
+        .card-action {
+            margin-top: 10px;
+            padding: 6px 10px;
+            border-radius: 8px;
+            border: 1px solid rgba(250,204,21,0.35);
+            background: rgba(250,204,21,0.08);
+            color: #facc15;
+            font: inherit;
+            font-size: 11px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+        .card-action:hover { background: rgba(250,204,21,0.16); }
+
+        /* Janelas de configuração */
+        body.modal-open { overflow: hidden; }
+        .modal-backdrop {
+            position: fixed;
+            inset: 0;
+            z-index: 50;
+            display: flex;
+            align-items: flex-start;
+            justify-content: center;
+            padding: 24px;
+            overflow-y: auto;
+            background: rgba(2,4,12,0.78);
+            backdrop-filter: blur(6px);
+        }
+        .modal-backdrop[hidden] { display: none; }
+        .modal {
+            width: min(760px, 100%);
+            margin: auto;
+            padding: 22px;
+            border: 1px solid rgba(255,255,255,0.14);
+            border-radius: 18px;
+            background: #12162a;
+            box-shadow: 0 24px 80px rgba(0,0,0,0.55);
+            color: #ffffff;
+        }
+        .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+        .modal-head h2 { font-size: 18px; }
+        .modal-close {
+            width: 34px;
+            height: 34px;
+            border-radius: 9px;
+            border: 1px solid rgba(255,255,255,0.12);
+            background: rgba(255,255,255,0.04);
+            color: rgba(255,255,255,0.7);
+            font-size: 20px;
+            line-height: 1;
+            cursor: pointer;
+        }
+        .modal-close:hover { color: #ffffff; background: rgba(255,255,255,0.1); }
+        .modal-hint { font-size: 12px; line-height: 1.5; color: rgba(255,255,255,0.42); margin-bottom: 16px; }
+        .modal-hint code { color: rgba(255,255,255,0.6); }
+        .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+        .field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: rgba(255,255,255,0.62); }
+        .field input, .field select {
+            width: 100%;
+            padding: 9px 10px;
+            border-radius: 9px;
+            border: 1px solid rgba(255,255,255,0.14);
+            background: rgba(255,255,255,0.05);
+            color: #ffffff;
+            font: inherit;
+            font-size: 13px;
+            color-scheme: dark;
+        }
+        .field input:focus, .field select:focus {
+            outline: none;
+            border-color: rgba(0,180,255,0.6);
+            box-shadow: 0 0 0 3px rgba(0,180,255,0.12);
+        }
+        .field input::placeholder { color: rgba(255,255,255,0.25); }
+        .field-hint { font-size: 11px; line-height: 1.4; color: rgba(255,255,255,0.32); }
+        .check-field { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; font-size: 13px; color: rgba(255,255,255,0.75); }
+        .check-field input { width: 16px; height: 16px; accent-color: #00b4ff; }
+        .form-section { margin-top: 18px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,0.08); }
+        .form-section h3 {
+            margin-bottom: 12px;
+            font-size: 12px;
+            font-weight: 600;
+            letter-spacing: 1px;
+            text-transform: uppercase;
+            color: rgba(255,255,255,0.45);
+        }
+        .storage-line { margin-top: 14px; font-size: 11px; line-height: 1.5; color: rgba(255,255,255,0.38); overflow-wrap: anywhere; }
+        .form-message { min-height: 18px; margin-top: 10px; font-size: 12px; color: #f87171; }
+        .form-message.ok { color: #00ff96; }
+        .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+        .btn-primary, .btn-secondary {
+            padding: 10px 16px;
+            border-radius: 10px;
+            border: 1px solid transparent;
+            font: inherit;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .btn-primary { background: linear-gradient(90deg, #00ff96, #00b4ff); color: #04121a; }
+        .btn-primary:hover { filter: brightness(1.06); }
+        .btn-secondary { border-color: rgba(255,255,255,0.14); background: rgba(255,255,255,0.04); color: rgba(255,255,255,0.75); }
+        .btn-secondary:hover { background: rgba(255,255,255,0.09); }
+
+        /* Aviso rápido depois de salvar */
+        .toast {
+            position: fixed;
+            left: 50%;
+            bottom: 24px;
+            z-index: 60;
+            transform: translateX(-50%);
+            padding: 10px 16px;
+            border-radius: 10px;
+            border: 1px solid rgba(0,255,150,0.35);
+            background: rgba(0,40,28,0.95);
+            color: #b8ffe0;
+            font-size: 13px;
+            box-shadow: 0 12px 32px rgba(0,0,0,0.4);
+        }
+        .toast[hidden] { display: none; }
+
+        /* Ajustes móveis das janelas (depois das regras base, para vencer o cascade) */
+        @media (max-width: 600px) {
+            .header-actions { width: 100%; justify-content: flex-start; }
+            .header-btn { flex: 1 1 auto; justify-content: center; }
+            .modal-backdrop { padding: 12px; }
+            .modal { padding: 16px; }
+            .modal-actions { flex-direction: column-reverse; }
+            .modal-actions button { width: 100%; }
+        }
+
         /* Table */
         .table-box {
             background: rgba(255,255,255,0.04);
@@ -348,12 +506,16 @@
     <div class="app">
         <div class="header">
             <div>
-                <h1>PowerMonitor Pro</h1>
+                <h1>PowerMonitor Pro <span class="version" id="appVersion">v—</span></h1>
                 <div class="model-line" id="modelLine">Detectando fontes de medição…</div>
             </div>
-            <div class="status-badge offline" id="statusBadge">
-                <span class="status-dot"></span>
-                <span id="statusText">Conectando...</span>
+            <div class="header-actions">
+                <button class="header-btn" id="settingsBtn" type="button">⚙️ Configurações</button>
+                <button class="header-btn" id="alertsBtn" type="button">⚠️ Alertas</button>
+                <div class="status-badge offline" id="statusBadge">
+                    <span class="status-dot"></span>
+                    <span id="statusText">Conectando...</span>
+                </div>
             </div>
         </div>
 
@@ -393,6 +555,7 @@
                 <div class="card-value" id="cardCost">—</div>
                 <div class="card-label">Custo Hoje</div>
                 <div class="card-sub" id="cardCostSub">Preço do kWh não configurado</div>
+                <button class="card-action" id="costSettingsBtn" type="button">Definir preço do kWh</button>
             </div>
             <div class="card temp">
                 <div class="card-icon">🌡️</div>
@@ -482,6 +645,172 @@
             </div>
         </div>
     </div>
+
+    <div class="modal-backdrop" id="settingsModal" hidden>
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+            <div class="modal-head">
+                <h2 id="settingsTitle">⚙️ Configurações</h2>
+                <button class="modal-close" type="button" data-close="settingsModal" aria-label="Fechar">×</button>
+            </div>
+            <p class="modal-hint">Estes valores ficam em <code>data/config.json</code> e valem para o servidor web. A API não tem login: use em uma rede confiável.</p>
+            <form id="settingsForm">
+                <div class="form-grid">
+                    <label class="field">Intervalo de amostragem (s)
+                        <input id="cfgInterval" type="number" min="0.5" max="3600" step="0.5" required>
+                    </label>
+                    <label class="field">Retenção do histórico (dias)
+                        <input id="cfgRetention" type="number" min="0" max="36500" step="1" required>
+                        <span class="field-hint">0 guarda tudo.</span>
+                    </label>
+                </div>
+                <div class="form-section">
+                    <h3>Custo da energia</h3>
+                    <div class="form-grid">
+                        <label class="field">Preço do kWh
+                            <input id="cfgPrice" type="number" min="0" max="1000" step="0.0001" required>
+                            <span class="field-hint">Em USD por padrão. 0 desliga o custo.</span>
+                        </label>
+                        <label class="field">Moeda (código ISO)
+                            <input id="cfgCurrency" type="text" maxlength="3" placeholder="USD" required>
+                            <span class="field-hint">USD, EUR, BRL, GBP...</span>
+                        </label>
+                    </div>
+                </div>
+                <div class="form-section">
+                    <h3>Perfil e fonte</h3>
+                    <div class="form-grid">
+                        <label class="field">TDP da CPU (W)
+                            <input id="cfgCpuTdp" type="number" min="0" max="5000" step="1" required>
+                        </label>
+                        <label class="field">TDP da GPU (W)
+                            <input id="cfgGpuTdp" type="number" min="0" max="5000" step="1" required>
+                            <span class="field-hint">0 para GPU integrada.</span>
+                        </label>
+                        <label class="field">Potência da fonte (W)
+                            <input id="cfgPsuWatts" type="number" min="0" max="10000" step="1" required>
+                        </label>
+                        <label class="field">Selo 80 PLUS
+                            <select id="cfgPsuRating">
+                                <option value="80plus">80 PLUS (padrão)</option>
+                                <option value="bronze">Bronze</option>
+                                <option value="silver">Silver</option>
+                                <option value="gold">Gold</option>
+                                <option value="platinum">Platinum</option>
+                                <option value="titanium">Titanium</option>
+                            </select>
+                        </label>
+                        <label class="field">Monitor (W)
+                            <input id="cfgMonitorWatts" type="number" min="0" max="2000" step="1" required>
+                        </label>
+                    </div>
+                </div>
+                <div class="form-section">
+                    <h3>Calibração</h3>
+                    <div class="form-grid">
+                        <label class="field">Escala
+                            <input id="cfgScale" type="number" min="0.5" max="2" step="0.01" required>
+                        </label>
+                        <label class="field">Offset (W)
+                            <input id="cfgOffset" type="number" min="-200" max="200" step="0.1" required>
+                        </label>
+                    </div>
+                </div>
+                <div class="form-section">
+                    <h3>Tomada inteligente (opcional)</h3>
+                    <div class="form-grid">
+                        <label class="field">URL
+                            <input id="cfgPlugUrl" type="url" placeholder="http://192.168.0.50/status">
+                        </label>
+                        <label class="field">Formato
+                            <select id="cfgPlugType">
+                                <option value="shelly">Shelly</option>
+                                <option value="tasmota">Tasmota</option>
+                                <option value="generic">Genérico</option>
+                            </select>
+                        </label>
+                    </div>
+                    <span class="field-hint">Usada para calibrar o modelo automaticamente.</span>
+                </div>
+                <p class="storage-line" id="storageLine"></p>
+                <p class="form-message" id="settingsMessage"></p>
+                <div class="modal-actions">
+                    <button class="btn-secondary" type="button" data-close="settingsModal">Cancelar</button>
+                    <button class="btn-primary" type="submit">Salvar configurações</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <div class="modal-backdrop" id="alertsModal" hidden>
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="alertsTitle">
+            <div class="modal-head">
+                <h2 id="alertsTitle">⚠️ Alertas</h2>
+                <button class="modal-close" type="button" data-close="alertsModal" aria-label="Fechar">×</button>
+            </div>
+            <p class="modal-hint">Os limites são avaliados a cada amostra. Alertas e resultado do webhook ficam gravados no SQLite.</p>
+            <form id="alertsForm">
+                <label class="check-field"><input id="alertsEnabled" type="checkbox"> Alertas ativos</label>
+                <div class="form-grid">
+                    <label class="field">Potência máxima (W)
+                        <input id="alertMaxPower" type="number" min="0" max="100000" step="1" required>
+                    </label>
+                    <label class="field">Temperatura máxima (°C)
+                        <input id="alertMaxTemp" type="number" min="0" max="150" step="1" required>
+                    </label>
+                    <label class="field">CPU máxima (%)
+                        <input id="alertMaxCpu" type="number" min="0" max="100" step="1" required>
+                    </label>
+                    <label class="field">RAM máxima (%)
+                        <input id="alertMaxRam" type="number" min="0" max="100" step="1" required>
+                    </label>
+                    <label class="field">Intervalo entre alertas (s)
+                        <input id="alertCooldown" type="number" min="0" max="86400" step="1" required>
+                    </label>
+                    <label class="field">Amostras consecutivas
+                        <input id="alertSamples" type="number" min="1" max="100" step="1" required>
+                        <span class="field-hint">Para confirmar potência alta.</span>
+                    </label>
+                    <label class="field">Máximo de alertas guardados
+                        <input id="alertMaxAlerts" type="number" min="1" max="10000" step="1" required>
+                    </label>
+                </div>
+                <div class="form-section">
+                    <h3>Notificação externa</h3>
+                    <div class="form-grid">
+                        <label class="field">Formato
+                            <select id="webhookFormat">
+                                <option value="generic">Genérico (JSON)</option>
+                                <option value="discord">Discord</option>
+                                <option value="slack">Slack</option>
+                                <option value="telegram">Telegram</option>
+                            </select>
+                        </label>
+                        <label class="field">URL do webhook
+                            <input id="webhookUrl" type="url" placeholder="https://...">
+                            <span class="field-hint">Discord/Slack/genérico. Vazio desliga a URL.</span>
+                        </label>
+                        <label class="field">Timeout (s)
+                            <input id="webhookTimeout" type="number" min="1" max="60" step="1" required>
+                        </label>
+                        <label class="field">Telegram chat ID
+                            <input id="telegramChat" type="text">
+                        </label>
+                        <label class="field">Telegram bot token
+                            <input id="telegramToken" type="password" autocomplete="new-password">
+                            <span class="field-hint" id="telegramHint">Em branco mantém o token atual.</span>
+                        </label>
+                    </div>
+                </div>
+                <p class="form-message" id="alertsMessage"></p>
+                <div class="modal-actions">
+                    <button class="btn-secondary" type="button" data-close="alertsModal">Cancelar</button>
+                    <button class="btn-primary" type="submit">Salvar alertas</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <div class="toast" id="toast" hidden></div>
 
     <script>
         const powerChart = new Chart(document.getElementById('powerChart'), {
@@ -680,6 +1009,229 @@
             }
         };
 
+        // --------------------------------------------------------- configurações
+        const valueOr = (value, fallback) =>
+            (value === undefined || value === null ? fallback : value);
+        let toastTimer = null;
+
+        function setVersion(version) {
+            if (!version) return;
+            document.getElementById('appVersion').textContent = 'v' + version;
+            document.title = 'PowerMonitor Pro ' + version;
+        }
+
+        function showToast(text) {
+            const toast = document.getElementById('toast');
+            toast.textContent = text;
+            toast.hidden = false;
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => { toast.hidden = true; }, 3500);
+        }
+
+        function showMessage(id, text, ok) {
+            const element = document.getElementById(id);
+            element.textContent = text || '';
+            element.className = 'form-message' + (ok ? ' ok' : '');
+        }
+
+        function openModal(id) {
+            document.querySelectorAll('.modal-backdrop').forEach(modal => { modal.hidden = true; });
+            document.getElementById(id).hidden = false;
+            document.body.classList.add('modal-open');
+        }
+
+        function closeModal(id) {
+            const modal = document.getElementById(id);
+            if (modal) modal.hidden = true;
+            if (!document.querySelector('.modal-backdrop:not([hidden])')) {
+                document.body.classList.remove('modal-open');
+            }
+        }
+
+        function parseNumber(id, label) {
+            const raw = document.getElementById(id).value.trim().replace(',', '.');
+            const value = Number(raw);
+            if (raw === '' || !Number.isFinite(value)) {
+                throw new Error(label + ': informe um número.');
+            }
+            return value;
+        }
+
+        function parseInteger(id, label) {
+            const value = parseNumber(id, label);
+            if (!Number.isInteger(value)) throw new Error(label + ': use um número inteiro.');
+            return value;
+        }
+
+        async function fetchConfig() {
+            const response = await fetch('/api/config');
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(data.error || 'Falha ao carregar as configurações.');
+            return data;
+        }
+
+        async function postConfig(payload) {
+            const response = await fetch('/api/config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                const fields = Array.isArray(data.fields) ? ' ' + data.fields.join(' ') : '';
+                throw new Error((data.error || 'Falha ao salvar.') + fields);
+            }
+            return data;
+        }
+
+        function fillSettings(config) {
+            const profile = config.profile || {};
+            const cpu = profile.cpu || {};
+            const gpu = profile.gpu || {};
+            const psu = profile.psu || {};
+            const calibration = config.calibration || {};
+            const cost = config.cost || {};
+            const currency = cost.currency || {};
+            const plug = config.plug || {};
+            document.getElementById('cfgInterval').value = valueOr(config.sample_interval, 3);
+            document.getElementById('cfgRetention').value = valueOr(config.retention_days, 0);
+            document.getElementById('cfgCpuTdp').value = valueOr(cpu.tdp_watts, 65);
+            document.getElementById('cfgGpuTdp').value = valueOr(gpu.tdp_watts, 0);
+            document.getElementById('cfgPsuWatts').value = valueOr(psu.watts, 550);
+            document.getElementById('cfgPsuRating').value = psu.rating || '80plus';
+            document.getElementById('cfgMonitorWatts').value = valueOr(profile.monitor_watts, 0);
+            document.getElementById('cfgScale').value = valueOr(calibration.scale, 1);
+            document.getElementById('cfgOffset').value = valueOr(calibration.offset_watts, 0);
+            document.getElementById('cfgPrice').value = valueOr(cost.price_per_kwh, 0);
+            document.getElementById('cfgCurrency').value = currency.code || 'USD';
+            document.getElementById('cfgPlugUrl').value = plug.url || '';
+            document.getElementById('cfgPlugType').value = plug.type || 'shelly';
+            const storage = config.storage || {};
+            document.getElementById('storageLine').textContent = storage.engine
+                ? 'Histórico em ' + storage.engine + ': ' + valueOr(storage.samples, 0) +
+                  ' amostras · ' + valueOr(storage.months, 0) + ' meses · ' +
+                  valueOr(storage.path, 'caminho indisponível')
+                : '';
+        }
+
+        function fillAlerts(config) {
+            const alerts = config.alerts || {};
+            const webhook = alerts.webhook || {};
+            document.getElementById('alertsEnabled').checked = alerts.enabled !== false;
+            document.getElementById('alertMaxPower').value = valueOr(alerts.max_power_watts, 250);
+            document.getElementById('alertMaxTemp').value = valueOr(alerts.max_temperature, 85);
+            document.getElementById('alertMaxCpu').value = valueOr(alerts.max_cpu_percent, 95);
+            document.getElementById('alertMaxRam').value = valueOr(alerts.max_ram_percent, 92);
+            document.getElementById('alertCooldown').value = valueOr(alerts.alert_cooldown, 300);
+            document.getElementById('alertSamples').value = valueOr(alerts.power_sustained_samples, 3);
+            document.getElementById('alertMaxAlerts').value = valueOr(alerts.max_alerts, 200);
+            document.getElementById('webhookFormat').value = webhook.format || 'generic';
+            document.getElementById('webhookUrl').value = webhook.url || '';
+            document.getElementById('webhookTimeout').value = valueOr(webhook.timeout, 5);
+            document.getElementById('telegramChat').value = webhook.telegram_chat_id || '';
+            const token = document.getElementById('telegramToken');
+            token.value = '';
+            token.placeholder = webhook.telegram_bot_token_set
+                ? 'configurado — deixe em branco para manter'
+                : 'token do bot';
+            document.getElementById('telegramHint').textContent = webhook.telegram_bot_token_set
+                ? 'Token já configurado; deixe em branco para mantê-lo.'
+                : 'O token não é devolvido pela API; em branco mantém o atual.';
+        }
+
+        async function openSettings(focusPrice) {
+            showMessage('settingsMessage', '');
+            try {
+                const config = await fetchConfig();
+                fillSettings(config);
+                openModal('settingsModal');
+                if (focusPrice) document.getElementById('cfgPrice').focus();
+            } catch (error) {
+                showToast(error.message);
+            }
+        }
+
+        async function openAlerts() {
+            showMessage('alertsMessage', '');
+            try {
+                const config = await fetchConfig();
+                fillAlerts(config);
+                openModal('alertsModal');
+            } catch (error) {
+                showToast(error.message);
+            }
+        }
+
+        async function saveSettings(event) {
+            event.preventDefault();
+            try {
+                const payload = {
+                    sample_interval: parseNumber('cfgInterval', 'Intervalo de amostragem'),
+                    retention_days: parseInteger('cfgRetention', 'Retenção'),
+                    cost: {
+                        price_per_kwh: parseNumber('cfgPrice', 'Preço do kWh'),
+                        currency: document.getElementById('cfgCurrency').value.trim().toUpperCase() || 'USD'
+                    },
+                    profile: {
+                        cpu: { tdp_watts: parseNumber('cfgCpuTdp', 'TDP da CPU') },
+                        gpu: { tdp_watts: parseNumber('cfgGpuTdp', 'TDP da GPU') },
+                        psu: {
+                            watts: parseNumber('cfgPsuWatts', 'Potência da fonte'),
+                            rating: document.getElementById('cfgPsuRating').value
+                        },
+                        monitor_watts: parseNumber('cfgMonitorWatts', 'Monitor')
+                    },
+                    calibration: {
+                        scale: parseNumber('cfgScale', 'Escala'),
+                        offset_watts: parseNumber('cfgOffset', 'Offset')
+                    },
+                    plug: {
+                        url: document.getElementById('cfgPlugUrl').value.trim(),
+                        type: document.getElementById('cfgPlugType').value
+                    }
+                };
+                const data = await postConfig(payload);
+                fillSettings(data);
+                closeModal('settingsModal');
+                await fetchData();
+                showToast('Configurações salvas.');
+            } catch (error) {
+                showMessage('settingsMessage', error.message);
+            }
+        }
+
+        async function saveAlerts(event) {
+            event.preventDefault();
+            try {
+                const payload = {
+                    alerts: {
+                        enabled: document.getElementById('alertsEnabled').checked,
+                        max_power_watts: parseNumber('alertMaxPower', 'Potência máxima'),
+                        max_temperature: parseNumber('alertMaxTemp', 'Temperatura máxima'),
+                        max_cpu_percent: parseNumber('alertMaxCpu', 'CPU máxima'),
+                        max_ram_percent: parseNumber('alertMaxRam', 'RAM máxima'),
+                        alert_cooldown: parseNumber('alertCooldown', 'Intervalo entre alertas'),
+                        power_sustained_samples: parseInteger('alertSamples', 'Amostras consecutivas'),
+                        max_alerts: parseInteger('alertMaxAlerts', 'Máximo de alertas'),
+                        webhook: {
+                            format: document.getElementById('webhookFormat').value,
+                            url: document.getElementById('webhookUrl').value.trim(),
+                            timeout: parseNumber('webhookTimeout', 'Timeout do webhook'),
+                            telegram_bot_token: document.getElementById('telegramToken').value.trim(),
+                            telegram_chat_id: document.getElementById('telegramChat').value.trim()
+                        }
+                    }
+                };
+                const data = await postConfig(payload);
+                fillAlerts(data);
+                closeModal('alertsModal');
+                await fetchData();
+                showToast('Alertas atualizados.');
+            } catch (error) {
+                showMessage('alertsMessage', error.message);
+            }
+        }
+
         async function fetchData() {
             try {
                 // Sempre same-origin: funciona com túnel SSH e com o servidor local.
@@ -705,6 +1257,7 @@
                     document.getElementById('statusBadge').className = 'status-badge online';
                     document.getElementById('statusText').textContent = 'Conectado';
                 }
+                setVersion(stats.version);
 
                 currency = stats.currency && stats.currency.code
                     ? { code: String(stats.currency.code), symbol: stats.currency.symbol || '' }
@@ -730,6 +1283,8 @@
                 document.getElementById('cardCostSub').textContent = hasPrice()
                     ? 'Hoje · ' + currency.code + ' · ' + money(pricePerKwh, 4) + '/kWh'
                     : 'Preço do kWh não configurado';
+                document.getElementById('costSettingsBtn').textContent = hasPrice()
+                    ? 'Alterar preço do kWh' : 'Definir preço do kWh';
                 document.getElementById('cardEnergySub').textContent = hasPrice()
                     ? 'Desde início · ' + money(stats.total_cost)
                     : 'Desde início';
@@ -949,6 +1504,26 @@
             document.getElementById(id).addEventListener('change', updateExportLinks);
         });
         updateExportLinks();
+
+        document.getElementById('settingsBtn').addEventListener('click', () => openSettings(false));
+        document.getElementById('alertsBtn').addEventListener('click', openAlerts);
+        document.getElementById('costSettingsBtn').addEventListener('click', () => openSettings(true));
+        document.getElementById('settingsForm').addEventListener('submit', saveSettings);
+        document.getElementById('alertsForm').addEventListener('submit', saveAlerts);
+        document.querySelectorAll('[data-close]').forEach(button => {
+            button.addEventListener('click', () => closeModal(button.dataset.close));
+        });
+        document.querySelectorAll('.modal-backdrop').forEach(backdrop => {
+            backdrop.addEventListener('click', event => {
+                if (event.target === backdrop) closeModal(backdrop.id);
+            });
+        });
+        document.addEventListener('keydown', event => {
+            if (event.key === 'Escape') {
+                document.querySelectorAll('.modal-backdrop:not([hidden])')
+                    .forEach(modal => closeModal(modal.id));
+            }
+        });
 
         fetchData();
         setInterval(fetchData, 3000);
