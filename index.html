@@ -590,7 +590,7 @@
                             <th>Média</th>
                             <th>Pico</th>
                             <th>Temp. média</th>
-                            <th>Amostras</th>
+                            <th>Leituras</th>
                         </tr>
                     </thead>
                     <tbody id="monthlyTable">
@@ -1324,7 +1324,7 @@
                         'AC · ' + new Date(lastStamp).toLocaleString([],
                             {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'});
                 }
-                document.getElementById('cardCpuSub').textContent = 'média ' + num(stats.avg_power_watts) + ' W';
+                document.getElementById('cardCpuSub').textContent = 'média ' + num(stats.avg_cpu_percent) + '%';
 
                 // Update history table (last 10)
                 const tbody = document.getElementById('historyTable');
@@ -1435,7 +1435,8 @@
             if (hasPrice() && todayCost !== null && todayCost !== undefined) {
                 hint += ' · Custo: ' + money(todayCost);
             }
-            hint += ' · ' + daily.length + (daily.length === 1 ? ' dia' : ' dias');
+            hint += ' · janela do gráfico: ' + daily.length +
+                (daily.length === 1 ? ' dia' : ' dias');
             document.getElementById('dailyHint').textContent = daily.length
                 ? hint
                 : 'Sem dados no período.';
