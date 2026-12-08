@@ -182,7 +182,7 @@ def main(argv=None):
                         help='interface do servidor web (padrão: 0.0.0.0, aceita outro PC na rede; '
                              '127.0.0.1 restringe a esta máquina)')
     parser.add_argument('--port', type=int, default=9090, help='porta do servidor web (padrão: 9090)')
-    parser.add_argument('--allow-cors', action='store_true', help='libera CORS para dashboards externos')
+    parser.add_argument('--allow-cors', action='store_true', help='libera leitura CORS para dashboards externos')
     parser.add_argument('--verbose', action='store_true', help='loga as requisições HTTP')
     parser.add_argument('--once', action='store_true', help='coleta uma amostra e imprime o detalhamento')
     parser.add_argument('--calibrate', action='store_true', help='calibra o modelo com uma medição externa')

@@ -1,11 +1,11 @@
 ; Instalador do PowerMonitor Pro (Inno Setup 6)
 ;
-; Empacota os dois builds do PyInstaller:
-;   dist\PowerMonitor\         -> interface gráfica + dashboard web
-;   dist\PowerMonitorService\  -> serviço do Windows (dashboard sempre no ar)
+; Empacota o serviço do Windows, que serve o dashboard web. A interface
+; gráfica (PowerMonitor.exe) não é instalada: o dashboard é a interface do
+; produto. O código-fonte continua no ZIP portátil para quem quiser rodar
+; `python main.py` ou `python main.py --web`.
 ;
 ; Build local, no Windows:
-;   python package.py
 ;   python package_service.py
 ;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\PowerMonitor.iss
 
@@ -34,40 +34,42 @@ ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
 PrivilegesRequired=admin
 UninstallDisplayName={#AppName}
-UninstallDisplayIcon={app}\PowerMonitor.exe
+UninstallDisplayIcon={app}\service\PowerMonitorService.exe
 
 [Tasks]
-Name: "servico"; Description: "Instalar como serviço do Windows (dashboard sempre no ar em http://localhost:9090 e no IP da máquina)"; GroupDescription: "Serviço:"; Flags: unchecked
-Name: "desktopicon"; Description: "Criar atalho na área de trabalho"; GroupDescription: "Atalhos:"; Flags: unchecked
+Name: "desktopicon"; Description: "Criar atalho do dashboard na área de trabalho"; GroupDescription: "Atalhos:"; Flags: unchecked
 
 [Files]
-Source: "..\dist\PowerMonitor\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\dist\PowerMonitorService\*"; DestDir: "{app}\service"; Flags: ignoreversion recursesubdirs createallsubdirs
 
-; Os dois executáveis gravam histórico/configuração em `data\` ao lado deles.
+[InstallDelete]
+; Atualização de uma instalação antiga: a GUI não faz parte do produto e o
+; executável/runtime dela ficariam órfãos na raiz de {app}. `data\` não é
+; tocada.
+Type: files; Name: "{app}\PowerMonitor.exe"
+Type: filesandordirs; Name: "{app}\_internal"
+
+; O serviço grava histórico/configuração em `data\` ao lado de `{app}`.
 ; Sem as permissões abaixo, um usuário comum não conseguiria gravar em
 ; Arquivos de Programas.
 [Dirs]
 Name: "{app}\data"; Permissions: users-modify
 
 ; O serviço roda em {app}\service e, sem isto, gravaria em service\data: a
-; configuração/histórico da interface não valeria para ele. O arquivo é lido
+; configuração/histórico do dashboard ficaria em outro lugar. O arquivo é lido
 ; por modules/paths.py (POWERMONITOR_DATA_DIR tem precedência).
 [INI]
-Filename: "{app}\service\data_dir.txt"; Section: "dados"; Key: "pasta"; String: "{app}\data"; Tasks: servico
+Filename: "{app}\service\data_dir.txt"; Section: "dados"; Key: "pasta"; String: "{app}\data"
 
 [Icons]
-Name: "{group}\PowerMonitor"; Filename: "{app}\PowerMonitor.exe"
-Name: "{group}\Dashboard web"; Filename: "http://127.0.0.1:9090"
-; Atalho de URL (e não `--web`): com o serviço instalado a porta 9090 já está
-; ocupada, e um segundo servidor falharia em silêncio no executável --windowed.
+; Atalho de URL (e não `--web`): o serviço é quem serve o dashboard na 9090.
+Name: "{group}\PowerMonitor"; Filename: "http://127.0.0.1:9090"
 Name: "{group}\Desinstalar {#AppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\PowerMonitor"; Filename: "{app}\PowerMonitor.exe"; Tasks: desktopicon
+Name: "{autodesktop}\PowerMonitor"; Filename: "http://127.0.0.1:9090"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\service\PowerMonitorService.exe"; Parameters: "install"; Flags: runhidden waituntilterminated; Tasks: servico; StatusMsg: "Instalando o serviço do Windows..."
-Filename: "{app}\service\PowerMonitorService.exe"; Parameters: "start"; Flags: runhidden waituntilterminated; Tasks: servico; StatusMsg: "Iniciando o serviço..."
-Filename: "{app}\PowerMonitor.exe"; Description: "Abrir o {#AppName} agora"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\service\PowerMonitorService.exe"; Parameters: "install"; Flags: runhidden waituntilterminated; StatusMsg: "Instalando o serviço do Windows..."
+Filename: "{app}\service\PowerMonitorService.exe"; Parameters: "start"; Flags: runhidden waituntilterminated; StatusMsg: "Iniciando o serviço..."
 
 [Code]
 { Numa atualização o serviço está rodando e os arquivos vão ser
@@ -104,12 +106,22 @@ begin
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ErrorCode: Integer;
 begin
-  if (CurStep = ssPostInstall) and WizardIsTaskSelected('servico') and not ServiceIsRunning then
-    MsgBox('O servico foi instalado mas nao esta em execucao: o dashboard nao vai responder.' + #13#10 +
-           'Veja ' + ExpandConstant('{app}\data\logs\service.log') + ' e rode' + #13#10 +
-           '"PowerMonitorService.exe debug" num prompt como Administrador.',
-           mbError, MB_OK);
+  if CurStep = ssPostInstall then
+  begin
+    if not ServiceIsRunning then
+      MsgBox('O servico foi instalado mas nao esta em execucao: o dashboard nao vai responder.' + #13#10 +
+             'Veja ' + ExpandConstant('{app}\data\logs\service.log') + ' e rode' + #13#10 +
+             '"PowerMonitorService.exe debug" num prompt como Administrador.',
+             mbError, MB_OK)
+    else if not WizardSilent then
+      { [Run] já instalou/iniciou o serviço; aqui só abrimos o dashboard.
+        AsOriginalUser evita abrir o navegador com o token elevado do Setup. }
+      ShellExecAsOriginalUser('open', 'http://127.0.0.1:9090', '', '',
+                              SW_SHOWNORMAL, ewNoWait, ErrorCode);
+  end;
 end;
 
 [UninstallRun]

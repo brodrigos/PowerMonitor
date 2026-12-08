@@ -88,7 +88,7 @@ python -m unittest discover -s tests -v
 
 O dashboard web é a interface completa do app: os botões **⚙️ Configurações** e **⚠️ Alertas** no cabeçalho gravam em `data/config.json` e valem imediatamente para o servidor.
 
-Em **Configurações** ficam o intervalo de amostragem, a retenção, o perfil (TDP da CPU/GPU, fonte e selo 80 PLUS, monitor), a calibração, o **preço do kWh com a moeda** (USD por padrão: `0.17` significa US$ 0,17/kWh) e a tomada inteligente. Em **Alertas** ficam os limites de potência, temperatura, CPU e RAM, o cooldown, as amostras consecutivas e o webhook (Discord, Slack, Telegram ou genérico). O token do Telegram não volta pela API; deixe o campo vazio para manter o que já está gravado.
+Em **Configurações** ficam o intervalo de amostragem, a retenção, o perfil (TDP da CPU/GPU, fonte e selo 80 PLUS, monitor), a calibração, o **preço do kWh com a moeda** (USD por padrão: `0.17` significa US$ 0,17/kWh) e a tomada inteligente. Em **Alertas** ficam os limites de potência, temperatura, CPU e RAM, o cooldown, as amostras consecutivas e o webhook (Discord, Slack, Telegram ou genérico). O token do Telegram e a URL do webhook não voltam pela API; deixe o campo vazio para manter o que já está gravado e use **Remover a URL do webhook** para apagá-la.
 
 O histórico e os alertas continuam no SQLite (`data/consumption_history.db`). A linha "Histórico em sqlite" no rodapé de Configurações mostra o arquivo e a quantidade de amostras. A API não tem autenticação: faça essas alterações em uma rede confiável.
 
@@ -117,7 +117,7 @@ python service_windows.py debug    :: primeiro plano, útil para ver o erro no c
 
 Se o serviço não subir, o motivo fica em `data\logs\service.log` e no Visualizador de Eventos (origem `PowerMonitorService`). O comando `status` retorna código 0 apenas quando o serviço está realmente em execução (parado ou inexistente devolve erro), o que permite usar em scripts.
 
-No instalador `.exe`, o desinstalador remove o serviço e o programa, mas **preserva `data\`** (histórico e configuração); a interface e o serviço compartilham a mesma pasta de dados (`{app}\data`, indicada em `{app}\service\data_dir.txt`), então TDP, calibração e histórico configurados na GUI valem também para o serviço. Já o `desinstalar.bat` do ZIP apaga `%LOCALAPPDATA%\PowerMonitor` inteira, incluindo `data\`: copie o histórico antes, se quiser mantê-lo. Como os dois podem salvar ao mesmo tempo, o histórico fica em SQLite com uma linha por `timestamp`: cada processo insere só as suas amostras, em vez de um sobrescrever o outro.
+No instalador `.exe`, o desinstalador remove o serviço e o programa, mas **preserva `data\`** (histórico e configuração); o serviço usa `{app}\data`, indicada em `{app}\service\data_dir.txt`, e a mesma pasta é usada pela interface quando ela é rodada do código-fonte. Assim, TDP, calibração e histórico configurados em uma valem para a outra. Já o `desinstalar.bat` do ZIP apaga `%LOCALAPPDATA%\PowerMonitor` inteira, incluindo `data\`: copie o histórico antes, se quiser mantê-lo. Como os dois podem salvar ao mesmo tempo, o histórico fica em SQLite com uma linha por `timestamp`: cada processo insere só as suas amostras, em vez de um sobrescrever o outro.
 
 Host e porta do serviço vêm de `data/config.json` (`"web": {"host": "0.0.0.0", "port": 8080}`), graváveis no próprio comando: `PowerMonitorService.exe install --host 0.0.0.0 --port 8080`. As variáveis `POWERMONITOR_HOST` e `POWERMONITOR_PORT` têm precedência. O padrão é `0.0.0.0:9090`: o dashboard atende a rede local e o Tailscale sem configuração; `--host 127.0.0.1` restringe a esta máquina. A API não tem autenticação. Logs em `data/logs/service.log` (no instalador `.exe`, `{app}\data\logs\service.log`).
 
@@ -138,18 +138,17 @@ Para conferir qual fonte está em uso: `python main.py --once` mostra `cpu_temp`
 
 ### Instalador
 
-O release traz um **instalador portátil**: extraia o ZIP com o botão direito → *Extrair Tudo* e rode o `instalar.bat` da pasta extraída (executá-lo de dentro do ZIP não funciona, porque o Windows extrai só o script para uma pasta temporária — o instalador detecta isso e avisa). Ao escolher instalar o serviço, o script se reabre elevado pelo UAC e só anuncia sucesso depois de `status` confirmar que o serviço está em execução. Ele copia o app para `%LOCALAPPDATA%\PowerMonitor`, instala as dependências, pergunta se quer registrar o dashboard como serviço do Windows e cria o atalho no Menu Iniciar. Requer Python 3.9+ no PATH; `desinstalar.bat` remove o serviço, a pasta e o atalho.
+O release traz um **instalador portátil**: extraia o ZIP com o botão direito → *Extrair Tudo* e rode o `instalar.bat` da pasta extraída (executá-lo de dentro do ZIP não funciona, porque o Windows extrai só o script para uma pasta temporária — o instalador detecta isso e avisa). Por padrão ele registra o dashboard como serviço do Windows, reabre elevado pelo UAC e só anuncia sucesso depois de `status` confirmar que o serviço está em execução; nesse caso cria um atalho de URL para `http://127.0.0.1:9090` no Menu Iniciar. Ele copia o app para `%LOCALAPPDATA%\PowerMonitor` e instala as dependências. Se o serviço não for instalado, o dashboard pode ser aberto manualmente com `python main.py --web`. Requer Python 3.9+ no PATH; `desinstalar.bat` remove o serviço, a pasta e o atalho.
 
-Para um instalador `.exe` tradicional, `installer/PowerMonitor.iss` (Inno Setup 6) empacota os dois executáveis do PyInstaller — a interface (`package.py`) e o serviço (`package_service.py`) — com a tarefa opcional de instalar o serviço, e avisa ao final se o serviço não ficou em execução. Ele precisa ser compilado **no Windows**, porque PyInstaller e pywin32 não fazem cross-compile:
+Para um instalador `.exe` tradicional, `installer/PowerMonitor.iss` (Inno Setup 6) empacota **somente o serviço** (`package_service.py`), que serve o dashboard; a interface `PowerMonitor.exe` não é instalada. O instalador exige o serviço, avisa ao final se ele não ficou em execução e abre o dashboard no navegador (em instalação silenciosa, não abre). Ele precisa ser compilado **no Windows**, porque PyInstaller e pywin32 não fazem cross-compile:
 
 ```bat
-python package.py
 python package_service.py
 "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\PowerMonitor.iss
 python installer\make_zip.py
 ```
 
-Os dois arquivos de instalação são gerados automaticamente pelo workflow a cada tag `v*`, junto com a suíte de testes. O workflow também tem um job **ponta a ponta no Windows** que instala o `.exe` como serviço, inicia, exige `status` = 0, chama `/api/stats` até responder 200 e então para e remove o serviço — é o que prova que o serviço realmente sobe, e não só que o contrato do pywin32 está certo.
+Os dois arquivos de instalação são gerados automaticamente pelo workflow a cada tag `v*`, junto com a suíte de testes. O workflow também tem um job **ponta a ponta no Windows** que instala o `.exe` como serviço, inicia, exige `status` = 0, chama `/api/stats` até responder 200 e então para e remove o serviço — é o que prova que o serviço realmente sobe, e não só que o contrato do pywin32 está certo. O job do instalador compila o Inno e o instala em silêncio: confere que `PowerMonitor.exe` não existe, que o serviço responde na 9090, que o atalho aponta para o dashboard e que o desinstalador remove o serviço.
 
 ### Publicar uma versão
 
@@ -224,7 +223,7 @@ A cada `interval` segundos o app lê a potência real, grava `measured_watts` na
 
 ### Alertas no dashboard e notificação externa
 
-Os limites de potência, temperatura, CPU e RAM continuam em **Configurações → Limites de alerta**. O dashboard agora lista os alertas (`GET /api/alerts`) e, para o caso em que ninguém está olhando a tela (serviço do Windows, systemd, container), o alerta pode sair da máquina:
+Os limites de potência, temperatura, CPU e RAM ficam no botão **⚠️ Alertas** do dashboard. O dashboard agora lista os alertas (`GET /api/alerts`) e, para o caso em que ninguém está olhando a tela (serviço do Windows, systemd, container), o alerta pode sair da máquina:
 
 ```json
 "alerts": { "webhook": { "url": "https://discord.com/api/webhooks/...", "format": "discord" } }
@@ -234,7 +233,7 @@ Formatos: `discord` (`content`), `slack` (`text`), `telegram` (com `telegram_bot
 
 Cada alerta é gravado no SQLite com o estado da notificação (`sent`, `failed`, `skipped` ou `pending`) e o erro, quando houve. O painel de alertas do dashboard lista o histórico completo (com data quando não é de hoje) e mostra uma linha do webhook: configurado, último envio ou a falha mais recente — assim um webhook fora do ar não passa despercebido. `GET /api/alerts?meta=1` traz essa mesma informação para quem consome a API.
 
-O servidor escuta em `0.0.0.0` por padrão, para ser consultado de outro PC. Ele expõe nomes de processos e dados do sistema **sem autenticação**: use só em rede confiável (a sua casa, o Tailscale) e `--host 127.0.0.1` quando não precisar de acesso remoto. CORS fica desligado a menos que `--allow-cors` seja passado (evita que qualquer site aberto no navegador leia a API local).
+O servidor escuta em `0.0.0.0` por padrão, para ser consultado de outro PC. Ele expõe nomes de processos e dados do sistema **sem autenticação**: use só em rede confiável (a sua casa, o Tailscale) e `--host 127.0.0.1` quando não precisar de acesso remoto. CORS fica desligado a menos que `--allow-cors` seja passado (evita que qualquer site aberto no navegador leia a API local); mesmo com CORS ligado, o preflight só anuncia `GET`/`OPTIONS`, então um navegador de outra origem não envia o POST JSON de configuração.
 
 ### Acessar de outro PC (rede local ou Tailscale)
 

@@ -336,7 +336,7 @@
         .modal-backdrop[hidden] { display: none; }
         .modal {
             width: min(760px, 100%);
-            margin: auto;
+            margin: 0 auto;
             padding: 22px;
             border: 1px solid rgba(255,255,255,0.14);
             border-radius: 18px;
@@ -787,7 +787,7 @@
                         </label>
                         <label class="field">URL do webhook
                             <input id="webhookUrl" type="url" placeholder="https://...">
-                            <span class="field-hint">Discord/Slack/genérico. Vazio desliga a URL.</span>
+                            <span class="field-hint" id="webhookUrlHint">Discord/Slack/genérico. Em branco mantém a URL atual.</span>
                         </label>
                         <label class="field">Timeout (s)
                             <input id="webhookTimeout" type="number" min="1" max="60" step="1" required>
@@ -800,6 +800,7 @@
                             <span class="field-hint" id="telegramHint">Em branco mantém o token atual.</span>
                         </label>
                     </div>
+                    <label class="check-field"><input id="webhookClearUrl" type="checkbox"> Remover a URL do webhook</label>
                 </div>
                 <p class="form-message" id="alertsMessage"></p>
                 <div class="modal-actions">
@@ -1016,8 +1017,9 @@
 
         function setVersion(version) {
             if (!version) return;
-            document.getElementById('appVersion').textContent = 'v' + version;
-            document.title = 'PowerMonitor Pro ' + version;
+            const label = /^v/i.test(version) ? version : 'v' + version;
+            document.getElementById('appVersion').textContent = label;
+            document.title = 'PowerMonitor Pro ' + label;
         }
 
         function showToast(text) {
@@ -1028,15 +1030,17 @@
             toastTimer = setTimeout(() => { toast.hidden = true; }, 3500);
         }
 
-        function showMessage(id, text, ok) {
+        function showMessage(id, text) {
             const element = document.getElementById(id);
             element.textContent = text || '';
-            element.className = 'form-message' + (ok ? ' ok' : '');
+            element.className = 'form-message';
         }
 
         function openModal(id) {
             document.querySelectorAll('.modal-backdrop').forEach(modal => { modal.hidden = true; });
-            document.getElementById(id).hidden = false;
+            const modal = document.getElementById(id);
+            modal.hidden = false;
+            modal.scrollTop = 0;
             document.body.classList.add('modal-open');
         }
 
@@ -1102,14 +1106,18 @@
             document.getElementById('cfgMonitorWatts').value = valueOr(profile.monitor_watts, 0);
             document.getElementById('cfgScale').value = valueOr(calibration.scale, 1);
             document.getElementById('cfgOffset').value = valueOr(calibration.offset_watts, 0);
-            document.getElementById('cfgPrice').value = valueOr(cost.price_per_kwh, 0);
+            const price = Number(valueOr(cost.price_per_kwh, 0));
+            document.getElementById('cfgPrice').value = Number.isFinite(price)
+                ? String(Number(price.toFixed(6)))
+                : '';
             document.getElementById('cfgCurrency').value = currency.code || 'USD';
             document.getElementById('cfgPlugUrl').value = plug.url || '';
             document.getElementById('cfgPlugType').value = plug.type || 'shelly';
             const storage = config.storage || {};
+            const months = valueOr(storage.months, 0);
             document.getElementById('storageLine').textContent = storage.engine
                 ? 'Histórico em ' + storage.engine + ': ' + valueOr(storage.samples, 0) +
-                  ' amostras · ' + valueOr(storage.months, 0) + ' meses · ' +
+                  ' amostras · ' + months + (months === 1 ? ' mês' : ' meses') + ' · ' +
                   valueOr(storage.path, 'caminho indisponível')
                 : '';
         }
@@ -1126,7 +1134,13 @@
             document.getElementById('alertSamples').value = valueOr(alerts.power_sustained_samples, 3);
             document.getElementById('alertMaxAlerts').value = valueOr(alerts.max_alerts, 200);
             document.getElementById('webhookFormat').value = webhook.format || 'generic';
-            document.getElementById('webhookUrl').value = webhook.url || '';
+            const url = document.getElementById('webhookUrl');
+            url.value = '';
+            url.placeholder = webhook.url_set ? 'configurada — deixe em branco para manter' : 'https://...';
+            document.getElementById('webhookUrlHint').textContent = webhook.url_set
+                ? 'URL já configurada; em branco mantém. Marque a caixa para apagar.'
+                : 'Discord/Slack/genérico. A URL não é devolvida pela API.';
+            document.getElementById('webhookClearUrl').checked = false;
             document.getElementById('webhookTimeout').value = valueOr(webhook.timeout, 5);
             document.getElementById('telegramChat').value = webhook.telegram_chat_id || '';
             const token = document.getElementById('telegramToken');
@@ -1216,6 +1230,7 @@
                         webhook: {
                             format: document.getElementById('webhookFormat').value,
                             url: document.getElementById('webhookUrl').value.trim(),
+                            clear_url: document.getElementById('webhookClearUrl').checked,
                             timeout: parseNumber('webhookTimeout', 'Timeout do webhook'),
                             telegram_bot_token: document.getElementById('telegramToken').value.trim(),
                             telegram_chat_id: document.getElementById('telegramChat').value.trim()

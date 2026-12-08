@@ -104,9 +104,6 @@ jobs:
             Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
           }
 
-      - name: Executável da interface gráfica
-        run: python package.py
-
       - name: Executável do serviço
         run: python package_service.py
 
@@ -120,6 +117,64 @@ jobs:
           if (-not (Test-Path $iscc)) { throw "ISCC.exe não encontrado em $iscc" }
           & $iscc "installer\PowerMonitor.iss"
           Get-ChildItem installer\Output
+
+      - name: Instalar o pacote Inno em silêncio
+        # O job acima prova o serviço direto; este prova o pacote que o
+        # usuário realmente baixa: sem PowerMonitor.exe, serviço no ar,
+        # dashboard respondendo e atalho apontando para a URL.
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem installer\Output\PowerMonitorSetup-*.exe |
+            Sort-Object LastWriteTime | Select-Object -Last 1
+          if (-not $setup) { throw 'instalador não encontrado' }
+
+          # Simula uma instalação antiga com a GUI: o [InstallDelete] precisa
+          # remover o executável e o runtime órfãos na atualização.
+          $app = Join-Path $env:ProgramFiles 'PowerMonitor'
+          New-Item -ItemType Directory -Force $app | Out-Null
+          Set-Content -Path (Join-Path $app 'PowerMonitor.exe') -Value 'GUI antiga'
+          New-Item -ItemType Directory -Force (Join-Path $app '_internal') | Out-Null
+
+          $process = Start-Process -FilePath $setup.FullName `
+            -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' `
+            -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "instalação terminou com $($process.ExitCode)" }
+
+          if (Test-Path (Join-Path $app 'PowerMonitor.exe')) {
+            throw 'a interface gráfica não deveria ser instalada'
+          }
+          if (Test-Path (Join-Path $app '_internal')) {
+            throw 'o runtime da GUI antiga deveria ter sido removido'
+          }
+          $exe = Join-Path $app 'service\PowerMonitorService.exe'
+          if (-not (Test-Path $exe)) { throw 'o serviço não foi instalado' }
+          & $exe status
+          if ($LASTEXITCODE -ne 0) { throw 'o serviço do instalador não está em execução' }
+
+          $ok = $false
+          for ($i = 0; $i -lt 15; $i++) {
+            try {
+              $response = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:9090/api/stats" -TimeoutSec 5
+              if ($response.StatusCode -eq 200) { $ok = $true; break }
+            } catch { }
+            Start-Sleep -Seconds 2
+          }
+          if (-not $ok) { throw 'a API do pacote Inno não respondeu em 9090' }
+          $response.Content
+
+          $shortcut = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\PowerMonitor Pro\PowerMonitor.lnk'
+          if (-not (Test-Path $shortcut)) { throw 'atalho do dashboard não foi criado' }
+          $shell = New-Object -ComObject WScript.Shell
+          $target = $shell.CreateShortcut($shortcut).TargetPath
+          if ($target -ne 'http://127.0.0.1:9090') {
+            throw "atalho aponta para '$target', não para o dashboard"
+          }
+
+          $uninstaller = Get-ChildItem (Join-Path $app 'unins*.exe') | Select-Object -First 1
+          if (-not $uninstaller) { throw 'desinstalador não encontrado' }
+          Start-Process -FilePath $uninstaller.FullName `
+            -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          if (Test-Path $exe) { throw 'o desinstalador não removeu o serviço' }
 
       - name: ZIP do instalador portátil
         shell: bash

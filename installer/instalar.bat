@@ -1,10 +1,11 @@
 @echo off
 setlocal
+set "SERVICO_OK="
 title PowerMonitor Pro - instalador
 
 rem Instalador portátil (não precisa compilar nada): copia o projeto para
-rem %LOCALAPPDATA%\PowerMonitor, instala as dependências e, se pedido, registra
-rem o dashboard como serviço do Windows (o que exige Administrador).
+rem %LOCALAPPDATA%\PowerMonitor, instala as dependências e registra o dashboard
+rem como serviço do Windows (padrão; pede Administrador).
 rem Requer Python 3.9+ no PATH.
 
 set "DESTINO=%LOCALAPPDATA%\PowerMonitor"
@@ -47,7 +48,8 @@ if defined AUTO_SERVICO goto instalar_servico
 
 echo.
 set "RESPOSTA="
-set /p RESPOSTA=Instalar o dashboard como servico do Windows [s/N]? 
+set /p RESPOSTA=Instalar o dashboard como servico do Windows [S/n]?
+if "%RESPOSTA%"=="" goto servico
 if /i "%RESPOSTA%"=="s" goto servico
 goto atalho
 
@@ -91,21 +93,27 @@ rem instalador nao anuncia sucesso quando o servico sobe e morre em seguida.
 python "%DESTINO%\service_windows.py" status
 if errorlevel 1 goto erro_servico
 echo Dashboard: http://127.0.0.1:9090
+set "SERVICO_OK=1"
 goto atalho
 
 :atalho
 echo.
-echo Criando atalho no Menu Iniciar ...
-rem pythonw.exe absoluto: o atalho nao herda o PATH deste processo.
-set "PYTHONW="
-for /f "delims=" %%P in ('where pythonw 2^>nul') do if not defined PYTHONW set "PYTHONW=%%P"
-if not defined PYTHONW set "PYTHONW=pythonw.exe"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$w=New-Object -ComObject WScript.Shell; $q=[char]34; $s=$w.CreateShortcut([Environment]::GetFolderPath('Programs')+'\PowerMonitor.lnk'); $s.TargetPath='%PYTHONW%'; $s.Arguments=$q+'%DESTINO%\main.py'+$q; $s.WorkingDirectory='%DESTINO%'; $s.Save()"
+if not defined SERVICO_OK goto sem_servico
+echo Criando atalho do dashboard no Menu Iniciar ...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$w=New-Object -ComObject WScript.Shell; $s=$w.CreateShortcut([Environment]::GetFolderPath('Programs')+'\PowerMonitor.lnk'); $s.TargetPath='http://127.0.0.1:9090'; $s.Save()"
 
 echo.
 echo Pronto. Instalado em "%DESTINO%".
-echo   Interface:   python main.py
-echo   Dashboard:   python main.py --web   ^(http://127.0.0.1:9090^)
+echo   Dashboard: http://127.0.0.1:9090
+echo   Desinstalar: "%DESTINO%\desinstalar.bat"
+echo.
+pause
+exit /b 0
+
+:sem_servico
+echo.
+echo Pronto. Os arquivos estao em "%DESTINO%".
+echo   Dashboard manual: python "%DESTINO%\main.py" --web
 echo   Desinstalar: "%DESTINO%\desinstalar.bat"
 echo.
 pause
@@ -114,7 +122,7 @@ exit /b 0
 :erro_servico
 echo.
 echo [ERRO] O servico nao foi instalado ou nao iniciou.
-echo        O app esta instalado e a interface funciona; so o servico falhou.
+echo        Os arquivos foram copiados, mas o dashboard depende do servico.
 echo        Para ver o motivo:
 echo          python "%DESTINO%\service_windows.py" install
 echo          python "%DESTINO%\service_windows.py" start

@@ -143,11 +143,15 @@ def _config_payload(monitor):
         alerts = _deep_copy(monitor.alert_system.config)
         webhook = dict(alerts.get('webhook') or {})
         token_set = bool(str(webhook.get('telegram_bot_token') or '').strip())
-        # O token não volta para o navegador: a API não tem login e qualquer
-        # máquina na rede poderia lê-lo. O formulário mantém o valor atual
-        # quando o campo é enviado vazio.
+        url_set = bool(str(webhook.get('url') or '').strip())
+        # Nem o token nem a URL do webhook voltam para o navegador: a API não
+        # tem login e qualquer máquina na rede poderia usá-los. O formulário
+        # mantém o valor atual quando o campo é enviado vazio; a URL só é
+        # apagada com a opção explícita de remover.
         webhook['telegram_bot_token'] = ''
         webhook['telegram_bot_token_set'] = token_set
+        webhook['url'] = ''
+        webhook['url_set'] = url_set
         alerts['webhook'] = webhook
     profile = _deep_copy(monitor.profile)
     psu = profile.get('psu') if isinstance(profile, dict) else None
@@ -155,11 +159,13 @@ def _config_payload(monitor):
         # O formulário só conhece as chaves canônicas; uma configuração antiga
         # com "80+ Gold" continua abrindo com a opção Gold selecionada.
         psu['rating'] = normalise_psu_rating(psu.get('rating'))
+    cost = dict(monitor.cost)
+    cost['price_per_kwh'] = round(float(cost.get('price_per_kwh') or 0), 6)
     return {
         'version': __version__,
         'sample_interval': monitor.config.get('sample_interval'),
         'retention_days': monitor.config.get('retention_days', 0),
-        'cost': dict(monitor.cost),
+        'cost': cost,
         'profile': profile,
         'calibration': dict(monitor.model.calibration),
         'plug': dict(monitor.plug.config),
@@ -327,11 +333,24 @@ def _validate_web_config(monitor, data):
                             errors.append('Webhook: formato inválido.')
                         else:
                             webhook['format'] = fmt
-                    if 'url' in raw_webhook:
+                    clear_url = False
+                    if 'clear_url' in raw_webhook:
                         try:
-                            webhook['url'] = _http_url(raw_webhook['url'], 'Webhook (URL)')
+                            clear_url = _boolean(raw_webhook['clear_url'], 'Remover URL')
                         except ValueError as exc:
                             errors.append(str(exc))
+                    if clear_url:
+                        webhook['url'] = ''
+                    elif 'url' in raw_webhook:
+                        try:
+                            url = _http_url(raw_webhook['url'], 'Webhook (URL)')
+                        except ValueError as exc:
+                            errors.append(str(exc))
+                        else:
+                            # Vazio mantém a URL já gravada; para apagar, o
+                            # formulário manda clear_url=true.
+                            if url:
+                                webhook['url'] = url
                     if 'timeout' in raw_webhook:
                         timeout = {}
                         number(timeout, 'timeout', raw_webhook['timeout'],
@@ -436,7 +455,7 @@ class PowerMonitorHandler(http.server.BaseHTTPRequestHandler):
         route = parsed.path.rstrip('/') or '/'
 
         if route == '/':
-            return self._serve_file('index.html', 'text/html; charset=utf-8')
+            return self._serve_index()
         if route == '/api/stats':
             return self._send_json(self.monitor.get_statistics())
         if route == '/api/history':
@@ -531,7 +550,9 @@ class PowerMonitorHandler(http.server.BaseHTTPRequestHandler):
     def _cors_headers(self):
         if getattr(self.server, 'allow_cors', False):
             self.send_header('Access-Control-Allow-Origin', '*')
-            self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+            # CORS é para dashboards externos lerem a API; escrita continua
+            # só na mesma origem (o POST não aparece no preflight).
+            self.send_header('Access-Control-Allow-Methods', 'GET, OPTIONS')
             self.send_header('Access-Control-Allow-Headers', 'Content-Type')
 
     def _send_body(self, body, content_type, status=200, cache='no-store', headers=None):
@@ -572,6 +593,10 @@ class PowerMonitorHandler(http.server.BaseHTTPRequestHandler):
         """Aplica e persiste as configurações enviadas pelo dashboard."""
         if self.monitor is None:
             return self._send_json({'error': 'monitor indisponível'}, status=503)
+        # O CORS não anuncia POST no preflight, então um navegador de outra
+        # origem não consegue enviar JSON para cá. Não comparamos Origin com
+        # Host: atrás de um proxy (como o preview) eles são diferentes, e a
+        # API sem login já é documentada como confiável só na rede local.
         try:
             data = self._read_json()
         except ValueError as exc:
@@ -609,6 +634,26 @@ class PowerMonitorHandler(http.server.BaseHTTPRequestHandler):
                 continue
             return self._send_body(body, content_type)
         return self._send_body(f'{filename} não encontrado'.encode(), 'text/plain; charset=utf-8', status=404)
+
+    def _serve_index(self):
+        """Serve o dashboard com a versão já no HTML.
+
+        O JS continua atualizando o título depois de /api/stats, mas a versão
+        aparece mesmo antes da primeira resposta (ou se a API falhar).
+        """
+        for base in (app_dir(), resource_dir()):
+            try:
+                with open(os.path.join(base, 'index.html'), 'r', encoding='utf-8') as handle:
+                    body = handle.read()
+            except OSError:
+                continue
+            body = body.replace('<title>PowerMonitor Pro</title>',
+                                f'<title>PowerMonitor Pro v{__version__}</title>')
+            body = body.replace('id="appVersion">v—<',
+                                f'id="appVersion">v{__version__}<')
+            return self._send_body(body.encode('utf-8'), 'text/html; charset=utf-8')
+        return self._send_body('index.html não encontrado'.encode(),
+                               'text/plain; charset=utf-8', status=404)
 
     def _export(self, parsed):
         """Baixa o histórico em CSV/JSON direto do dashboard (leitura apenas)."""

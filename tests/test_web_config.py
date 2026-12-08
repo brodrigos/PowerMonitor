@@ -36,7 +36,9 @@ class WebConfigTests(unittest.TestCase):
         })
         self.monitor.set_cost(0.0, 'USD', '')
         self.monitor.alert_system.update_config({
-            'webhook': {'format': 'telegram', 'telegram_bot_token': 'segredo',
+            'webhook': {'format': 'telegram',
+                        'url': 'https://discord.com/api/webhooks/segredo',
+                        'telegram_bot_token': 'segredo',
                         'telegram_chat_id': '123'},
         })
 
@@ -50,9 +52,10 @@ class WebConfigTests(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
-    def request(self, method, path, payload=None, content_type='application/json'):
+    def request(self, method, path, payload=None, content_type='application/json',
+                headers=None):
         body = None
-        headers = {}
+        headers = dict(headers or {})
         if payload is not None:
             body = json.dumps(payload)
             headers['Content-Type'] = content_type
@@ -70,6 +73,19 @@ class WebConfigTests(unittest.TestCase):
         with open(self.config_path, encoding='utf-8') as handle:
             return json.load(handle)
 
+    def test_html_ja_traz_a_versao_antes_do_primeiro_fetch(self):
+        connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
+        try:
+            connection.request('GET', '/')
+            response = connection.getresponse()
+            html = response.read().decode('utf-8')
+        finally:
+            connection.close()
+
+        self.assertEqual(response.status, 200)
+        self.assertIn(f'<title>PowerMonitor Pro v{__version__}</title>', html)
+        self.assertIn(f'id="appVersion">v{__version__}<', html)
+
     def test_get_traz_versao_custo_alertas_e_sqlite(self):
         status, body = self.request('GET', '/api/config')
 
@@ -83,6 +99,8 @@ class WebConfigTests(unittest.TestCase):
         # permite ao formulário mostrar "configurado, deixe em branco".
         self.assertEqual(body['alerts']['webhook']['telegram_bot_token'], '')
         self.assertTrue(body['alerts']['webhook']['telegram_bot_token_set'])
+        self.assertEqual(body['alerts']['webhook']['url'], '')
+        self.assertTrue(body['alerts']['webhook']['url_set'])
 
     def test_post_salva_preco_do_kwh_perfil_e_calibracao(self):
         payload = {
@@ -156,6 +174,26 @@ class WebConfigTests(unittest.TestCase):
         self.assertEqual(config['alerts']['webhook']['telegram_bot_token'], '')
         self.assertTrue(config['alerts']['webhook']['telegram_bot_token_set'])
 
+    def test_url_do_webhook_fica_mascarada_e_pode_ser_removida(self):
+        _, config = self.request('GET', '/api/config')
+        self.assertEqual(config['alerts']['webhook']['url'], '')
+        self.assertTrue(config['alerts']['webhook']['url_set'])
+
+        # Sem clear_url e com URL vazia, a URL atual é preservada.
+        status, _ = self.request('POST', '/api/config', {
+            'alerts': {'webhook': {'url': '', 'timeout': 6}},
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(self.monitor.alert_system.config['webhook']['url'],
+                         'https://discord.com/api/webhooks/segredo')
+
+        # A remoção exige a opção explícita.
+        status, _ = self.request('POST', '/api/config', {
+            'alerts': {'webhook': {'url': '', 'clear_url': True}},
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(self.monitor.alert_system.config['webhook']['url'], '')
+
     def test_post_rejeita_preco_negativo_e_nao_altera_o_monitor(self):
         status, body = self.request('POST', '/api/config', {
             'cost': {'price_per_kwh': -0.1, 'currency': 'USD'},
@@ -197,6 +235,23 @@ class WebConfigTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn('Nenhuma configuração', body['error'])
 
+    def test_cors_nao_libera_escrita_para_outra_origem(self):
+        self.server.allow_cors = True
+        connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
+        try:
+            connection.request('OPTIONS', '/api/config', headers={
+                'Origin': 'https://exemplo.invalido',
+                'Access-Control-Request-Method': 'POST',
+            })
+            response = connection.getresponse()
+            response.read()
+        finally:
+            connection.close()
+
+        self.assertEqual(response.status, 204)
+        self.assertEqual(response.getheader('Access-Control-Allow-Origin'), '*')
+        self.assertNotIn('POST', response.getheader('Access-Control-Allow-Methods', ''))
+
 
 class WebServerCollectorTests(unittest.TestCase):
     def test_servidor_web_grava_cada_amostra(self):
@@ -234,8 +289,8 @@ class DashboardSettingsMarkupTests(unittest.TestCase):
 
         for needle in ('id="settingsBtn"', 'id="alertsBtn"', 'id="costSettingsBtn"',
                        'id="cfgPrice"', 'id="settingsModal"', 'id="alertsModal"',
-                       'id="appVersion"', "fetch('/api/config'",
-                       "document.title = 'PowerMonitor Pro '"):
+                       'id="appVersion"', 'id="webhookClearUrl"',
+                       "fetch('/api/config'", "document.title = 'PowerMonitor Pro '"):
             self.assertIn(needle, html)
 
 
