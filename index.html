@@ -567,11 +567,11 @@
 
         <div class="charts-grid">
             <div class="chart-box">
-                <h3>📈 Consumo de Potência (W)</h3>
+                <h3>📈 Potência média por hora (W)</h3>
                 <div class="chart-container"><canvas id="powerChart"></canvas></div>
             </div>
             <div class="chart-box">
-                <h3>📊 Carga dos Componentes (%)</h3>
+                <h3>📊 Carga média por hora (%)</h3>
                 <div class="chart-container"><canvas id="loadChart"></canvas></div>
             </div>
         </div>
@@ -621,16 +621,16 @@
                 <input type="date" id="exportStart">
                 até <input type="date" id="exportEnd">
             </label>
-            <span class="export-note">Histórico de amostras do período, gerado pelo servidor.</span>
+            <span class="export-note">Histórico por hora, dia e mês, gerado pelo servidor.</span>
         </div>
 
         <div class="table-box">
-            <h3>📋 Registros Recentes</h3>
+            <h3>📋 Horas Recentes</h3>
             <div style="overflow-x: auto;">
                 <table>
                     <thead>
                         <tr>
-                            <th>Horário</th>
+                            <th>Hora</th>
                             <th>Potência</th>
                             <th>CPU</th>
                             <th>GPU</th>
@@ -1115,9 +1115,13 @@
             document.getElementById('cfgPlugType').value = plug.type || 'shelly';
             const storage = config.storage || {};
             const months = valueOr(storage.months, 0);
+            const days = valueOr(storage.days, 0);
+            const hours = valueOr(storage.hours, 0);
             document.getElementById('storageLine').textContent = storage.engine
                 ? 'Histórico em ' + storage.engine + ': ' + valueOr(storage.samples, 0) +
-                  ' amostras · ' + months + (months === 1 ? ' mês' : ' meses') + ' · ' +
+                  ' leituras · ' + hours + (hours === 1 ? ' hora' : ' horas') + ' · ' +
+                  days + (days === 1 ? ' dia' : ' dias') + ' · ' +
+                  months + (months === 1 ? ' mês' : ' meses') + ' · ' +
                   valueOr(storage.path, 'caminho indisponível')
                 : '';
         }
@@ -1313,10 +1317,12 @@
                 document.getElementById('cardTempSub').textContent =
                     stats.cpu_temp === null || stats.cpu_temp === undefined ? 'sem leitura' : 'CPU';
 
-                const lastRec = history[history.length - 1];
-                if (lastRec) {
+                const lastStamp = stats.last_timestamp ||
+                    (history[history.length - 1] || {}).timestamp;
+                if (lastStamp) {
                     document.getElementById('cardPowerSub').textContent =
-                        'AC · ' + new Date(lastRec.timestamp).toLocaleTimeString();
+                        'AC · ' + new Date(lastStamp).toLocaleString([],
+                            {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'});
                 }
                 document.getElementById('cardCpuSub').textContent = 'média ' + num(stats.avg_power_watts) + ' W';
 
@@ -1327,7 +1333,8 @@
                 recent.forEach(rec => {
                     const tr = document.createElement('tr');
                     tr.innerHTML =
-                        '<td>' + new Date(rec.timestamp).toLocaleTimeString() + '</td>' +
+                        '<td>' + new Date(rec.timestamp).toLocaleString([],
+                            {day: '2-digit', month: '2-digit', hour: '2-digit'}) + '</td>' +
                         '<td class="val-w">' + num(rec.total_power_watts) + ' W</td>' +
                         '<td class="val-green">' + num(rec.cpu_percent) + '%</td>' +
                         '<td class="val-blue">' + num(rec.gpu_percent) + '%</td>' +
@@ -1338,7 +1345,8 @@
 
                 // Update charts
                 dataHistory = history.slice(-60);
-                const labels = dataHistory.map(r => new Date(r.timestamp).toLocaleTimeString());
+                const labels = dataHistory.map(r => new Date(r.timestamp).toLocaleString([],
+                    {day: '2-digit', month: '2-digit', hour: '2-digit'}));
                 const powers = dataHistory.map(r => Number(r.total_power_watts || 0));
                 const cpus = dataHistory.map(r => Number(r.cpu_percent || 0));
                 const gpus = dataHistory.map(r => Number(r.gpu_percent || 0));

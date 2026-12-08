@@ -254,8 +254,8 @@ class WebConfigTests(unittest.TestCase):
 
 
 class WebServerCollectorTests(unittest.TestCase):
-    def test_servidor_web_grava_cada_amostra(self):
-        """O dashboard não pode depender do lote de 20 da CLI/GUI."""
+    def test_servidor_web_nao_forca_uma_gravacao_por_amostra(self):
+        """O dashboard grava agregados no lote padrão, não uma linha por leitura."""
         class FakeMonitor:
             def __init__(self, config, calibration_sink=None):
                 self.config = config
@@ -277,7 +277,7 @@ class WebServerCollectorTests(unittest.TestCase):
             server = PowerMonitorServer('127.0.0.1', 0)
             server.start()
             try:
-                self.assertEqual(server.monitor.config['persist_every'], 1)
+                self.assertNotIn('persist_every', server.monitor.config)
                 self.assertEqual(server.monitor.config['sample_interval'], 7)
             finally:
                 server.stop()

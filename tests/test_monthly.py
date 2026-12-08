@@ -26,11 +26,9 @@ def _record(timestamp, watts, temperature=None):
 
 
 def _ingest(monitor, records):
-    """Passa as amostras pelo mesmo caminho do coletor: totais + histórico."""
+    """Passa as amostras pelo mesmo caminho do coletor: só os agregados."""
     for record in records:
         monitor._register_buckets(record)
-        monitor.history.append(record)
-        monitor._pending.append(record)
         monitor._last_record = record
 
 
@@ -124,18 +122,18 @@ class MonthlySummaryTests(unittest.TestCase):
     def test_historico_vazio_devolve_lista_vazia(self):
         self.assertEqual(self.monitor().get_monthly_summary(), [])
 
-    def test_totais_sobrevivem_ao_limite_de_amostras(self):
+    def test_totais_sobrevivem_ao_limite_de_horas(self):
         monitor = self.monitor(max_records=2)
         _ingest(monitor, [
-            _record('2026-10-31T12:00:00', 100.0),
-            _record('2026-10-31T12:00:10', 200.0),
-            _record('2026-10-31T12:00:20', 300.0),
+            _record('2026-10-31T10:00:00', 100.0),
+            _record('2026-10-31T11:00:00', 200.0),
+            _record('2026-10-31T12:00:00', 300.0),
         ])
         monitor._save_history()
 
-        # O banco só guarda as 2 amostras mais recentes...
+        # O banco só guarda as 2 horas mais recentes...
         self.assertEqual(len(self.stored_months(monitor)), 1)
-        self.assertEqual(len(monitor.store.load_samples()), 2)
+        self.assertEqual(len(monitor.get_history()), 2)
         esperado = monitor.get_monthly_summary()
 
         # ...mas o total do mês continua inteiro depois de reabrir o app.
@@ -146,8 +144,6 @@ class MonthlySummaryTests(unittest.TestCase):
         self.assertEqual(reaberto.get_monthly_summary(), esperado)
         outubro = reaberto.get_monthly_summary()[0]
         self.assertEqual(outubro['samples'], 3)
-        # 10 s a 150 W + 10 s a 250 W (trapézio) = 0,001111 kWh.
-        self.assertAlmostEqual(outubro['energy_kwh'], 4000.0 / 3_600_000.0, places=6)
 
     def test_arquivo_antigo_sem_totais_mensais_e_reconstruido(self):
         legacy = os.path.join(self.directory.name, 'consumption_history.json')

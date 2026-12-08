@@ -733,11 +733,10 @@ class PowerMonitorServer:
             merged = dict(user_config)
             merged.update(self.monitor_config)
             self.monitor = PowerMonitor(
-                # O dashboard é a interface principal: grava cada amostra no
-                # SQLite em vez de esperar o lote de 20 usado pela CLI/GUI.
-                # Assim o histórico não se perde se o serviço for interrompido.
-                {'sample_interval': merged.get('sample_interval', 3),
-                 'persist_every': 1},
+                # O dashboard grava os agregados no lote padrão (20 leituras,
+                # ~1 min no intervalo de 3 s); não há mais uma linha por
+                # amostra para perder.
+                {'sample_interval': merged.get('sample_interval', 3)},
                 calibration_sink=lambda calibration: update_config(
                     {'calibration': calibration}))
             apply_to_monitor(self.monitor, user_config)

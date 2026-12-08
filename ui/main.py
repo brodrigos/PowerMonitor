@@ -507,7 +507,7 @@ class PowerMonitorApp:
                  if cost is not None else 'sem preço do kWh configurado')
         text = (
             'RELATÓRIO DE CONSUMO\n'
-            f'  Amostras: {stats["total_samples"]}\n'
+            f'  Leituras: {stats["total_samples"]}\n'
             f'  Potência média: {stats["avg_power_watts"]:.1f} W (AC)\n'
             f'  Potência atual: {stats["current_power_watts"]:.1f} W\n'
             f'  Máxima / mínima: {stats["max_power_watts"]:.1f} W / {stats["min_power_watts"]:.1f} W\n'

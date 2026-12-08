@@ -39,6 +39,7 @@ from modules.version import __version__
 
 MONTH_FORMAT = '%Y-%m'
 DAY_FORMAT = '%Y-%m-%d'
+HOUR_FORMAT = '%Y-%m-%dT%H'
 
 # Símbolo padrão por moeda; o código ISO é o que manda na formatação do
 # dashboard (`Intl.NumberFormat`), o símbolo é só uma ajuda para o terminal.
@@ -51,9 +52,10 @@ DEFAULT_COST = {'price_per_kwh': 0.0, 'currency': {'code': 'USD', 'symbol': '$'}
 
 
 def _new_bucket(key):
-    """Um período (mês ou dia) zerado do relatório persistido."""
+    """Um período (hora, dia ou mês) zerado do relatório persistido."""
     return {
         'key': key, 'energy_kwh': 0.0, 'samples': 0, 'power_sum': 0.0,
+        'cpu_sum': 0.0, 'gpu_sum': 0.0, 'ram_sum': 0.0,
         'max_power_watts': None, 'min_power_watts': None,
         'temp_sum': 0.0, 'temp_count': 0, 'seconds': 0.0,
         # Custo acumulado no preço vigente de cada intervalo e a moeda usada:
@@ -100,6 +102,13 @@ def _add_to_bucket(buckets, record, previous, max_gap, date_format, cost=None):
 
     bucket['samples'] = int(bucket.get('samples') or 0) + 1
     bucket['power_sum'] = float(bucket.get('power_sum') or 0.0) + watts
+    for field in ('cpu_percent', 'gpu_percent', 'ram_percent'):
+        try:
+            value = float(record.get(field) or 0.0)
+        except (TypeError, ValueError):
+            value = 0.0
+        bucket[field.replace('_percent', '_sum')] = (
+            float(bucket.get(field.replace('_percent', '_sum')) or 0.0) + value)
     top = bucket.get('max_power_watts')
     bucket['max_power_watts'] = watts if top is None else max(float(top), watts)
     bottom = bucket.get('min_power_watts')
@@ -143,10 +152,11 @@ def _normalize_buckets(payload):
         if not isinstance(bucket, dict):
             continue
         name = str(bucket.get('key') or bucket.get('month') or bucket.get('day') or key)
-        if len(name) not in (7, 10) or name[4] != '-':
+        if len(name) not in (7, 10, 13) or name[4] != '-':
             continue
         clean = _new_bucket(name)
-        for field in ('energy_kwh', 'power_sum', 'temp_sum', 'seconds'):
+        for field in ('energy_kwh', 'power_sum', 'cpu_sum', 'gpu_sum',
+                      'ram_sum', 'temp_sum', 'seconds'):
             try:
                 clean[field] = float(bucket.get(field) or 0.0)
             except (TypeError, ValueError):
@@ -194,10 +204,11 @@ DEFAULT_CONFIG = {
     # em SQLite; um `storage_file` .json de versões anteriores é importado uma
     # vez e o arquivo original fica intocado.
     'storage_file': data_file('consumption_history.db'),
+    # Limite de horas guardadas (não de amostras): 10.000 h ≈ 13 meses.
     'max_records': 10000,
     'persist_every': 20,
-    # Retenção das amostras e alertas em dias (0 = guardar tudo). Os totais
-    # por mês e dia nunca são apagados.
+    # Retenção das horas e alertas em dias (0 = guardar tudo). Os totais
+    # por dia e mês nunca são apagados.
     'retention_days': 0,
     'profile': None,
     'calibration': {'scale': 1.0, 'offset_watts': 0.0},
@@ -383,7 +394,6 @@ class PowerMonitor:
         # vazar para as próximas (custo, plug, alertas).
         self.config = _merge(json.loads(json.dumps(DEFAULT_CONFIG)), config or {})
         self.lock = threading.RLock()
-        self.history = []
         self.energy_kwh = 0.0
         self.start_time = datetime.now()
         self.running = False
@@ -393,13 +403,14 @@ class PowerMonitor:
         self._last_record = None
         self._last_disk = None
         self._samples_since_save = 0
-        # Totais por mês e por dia persistidos com o histórico (gráficos do
-        # dashboard): existem independentemente das amostras retidas.
+        # Somente agregados são persistidos: uma linha por hora, uma por dia
+        # e uma por mês. `hourly` alimenta o gráfico/tabela do dashboard e não
+        # guarda as amostras cruas.
+        self.hourly = {}
         self.monthly = {}
         self.daily = {}
         self._last_bucket_state = None
         self._discard_disk = False
-        self._pending = []          # amostras ainda não gravadas no banco
         self.last_error = None
 
         # Custo da energia: preço do kWh em qualquer moeda (padrão USD).
@@ -449,9 +460,11 @@ class PowerMonitor:
         return os.path.join(os.path.dirname(self.db_path), 'consumption_history.json')
 
     def _import_legacy(self, path):
-        """Importa o JSON antigo (version 2/3 ou lista pura) para o banco.
+        """Agrega o JSON antigo (version 2/3 ou lista pura) nos baldes.
 
-        O arquivo original fica onde está: nada é apagado do disco.
+        O arquivo original fica onde está: nada é apagado do disco. As
+        amostras cruas são usadas só para calcular hora/dia/mês; não são
+        gravadas no banco.
         """
         try:
             with open(path, 'r', encoding='utf-8') as handle:
@@ -466,16 +479,21 @@ class PowerMonitor:
             except (TypeError, ValueError):
                 energy = 0.0
             monthly = _normalize_buckets(payload.get('monthly'))
+            daily = _normalize_buckets(payload.get('daily'))
+            hourly = _normalize_buckets(payload.get('hourly'))
         else:
             records = [r for r in (payload if isinstance(payload, list) else [])
                        if isinstance(r, dict)]
-            energy, monthly = 0.0, {}
+            energy, monthly, daily, hourly = 0.0, {}, {}, {}
         try:
+            hourly = self._merge_maps(hourly, self._rebuild_buckets(records, HOUR_FORMAT))
+            daily = self._merge_maps(daily, self._rebuild_buckets(records, DAY_FORMAT))
+            monthly = self._merge_maps(monthly, self._rebuild_buckets(records, MONTH_FORMAT))
             self.store.save(
-                records=records, energy_kwh=energy,
-                max_records=int(self.config['max_records']),
-                buckets={'month': monthly} if monthly else {},
+                energy_kwh=energy, max_records=int(self.config['max_records']),
+                buckets={'hour': hourly, 'day': daily, 'month': monthly},
                 weight=_bucket_weight)
+            self.store.clear_samples()
             self.store.set_meta('migrated_from', {
                 'path': path, 'records': len(records),
                 'at': datetime.now().isoformat(timespec='seconds')})
@@ -490,41 +508,51 @@ class PowerMonitor:
             legacy = self.legacy_storage_file
             if self.store.count_samples() == 0 and os.path.exists(legacy):
                 self._import_legacy(legacy)
-            records = self.store.load_samples(int(self.config['max_records']))
+
+            # Bancos da versão anterior ainda têm a tabela `samples`. Agrega
+            # uma única vez, apaga as linhas cruas e passa a viver só dos
+            # baldes de hora/dia/mês.
+            raw_records = self.store.load_samples()
             energy = self.store.energy_kwh
-            monthly = self.store.load_buckets('month')
+            hourly = self.store.load_buckets('hour')
             daily = self.store.load_buckets('day')
+            monthly = self.store.load_buckets('month')
+            if raw_records:
+                hourly = self._merge_maps(hourly, self._rebuild_buckets(raw_records, HOUR_FORMAT))
+                daily = self._merge_maps(daily, self._rebuild_buckets(raw_records, DAY_FORMAT))
+                monthly = self._merge_maps(monthly, self._rebuild_buckets(raw_records, MONTH_FORMAT))
+                self.store.save(energy_kwh=energy,
+                                max_records=int(self.config['max_records']),
+                                buckets={'hour': hourly, 'day': daily, 'month': monthly},
+                                weight=_bucket_weight)
+                self.store.clear_samples()
+                self.store.set_meta('samples_migrated_at',
+                                    datetime.now().isoformat(timespec='seconds'))
+                energy = self.store.energy_kwh
+                hourly = self.store.load_buckets('hour')
+                daily = self.store.load_buckets('day')
+                monthly = self.store.load_buckets('month')
         except sqlite3.Error as exc:
             self.last_error = f'Histórico ilegível ({exc}); começando um novo.'
             return
 
-        self.history = records
         self.energy_kwh = float(energy or 0.0)
-        self._last_record = records[-1] if records else None
-        self._pending = []
+        self.hourly = hourly
+        self.daily = daily
+        self.monthly = monthly
+        self._last_record = None
+        # Não integra o intervalo entre a última amostra antes do reinício e a
+        # primeira depois dele: o buraco é maior que o limite tolerado.
+        self._last_bucket_state = None
 
-        # Reconstruir a partir das amostras retidas cobre dois casos: banco
-        # importado de uma versão que só guardava amostras (sem totais) e
-        # períodos que o arquivo antigo não tinha (o JSON guardava só o mês,
-        # nunca o dia). Para os períodos já gravados, o merge mantém o que
-        # cobre mais tempo — nunca regride.
-        self.monthly, months_changed = self._merge_rebuilt(monthly, records, MONTH_FORMAT)
-        self.daily, days_changed = self._merge_rebuilt(daily, records, DAY_FORMAT)
-        self._last_bucket_state = _bucket_state(self._last_record)
-        if months_changed or days_changed:
-            # Grava o reconstruído para não refazer a conta a cada início.
-            self._save_history()
-
-    def _merge_rebuilt(self, stored, records, date_format):
-        """Soma aos totais gravados o que só as amostras retidas sabem."""
-        rebuilt = self._rebuild_buckets(records, date_format)
-        changed = False
+    @staticmethod
+    def _merge_maps(stored, rebuilt):
+        """Mantém o balde que cobre mais tempo entre disco e reconstrução."""
         for key, bucket in rebuilt.items():
             current = stored.get(key)
             if current is None or _bucket_weight(bucket) > _bucket_weight(current):
                 stored[key] = bucket
-                changed = True
-        return stored, changed
+        return stored
 
     def _rebuild_buckets(self, records, date_format):
         buckets = {}
@@ -534,32 +562,18 @@ class PowerMonitor:
             state = _add_to_bucket(buckets, record, state, max_gap, date_format)
         return buckets
 
-    def _adopt_disk_samples(self):
-        """Traz para a memória as amostras que outro processo gravou."""
-        try:
-            rows = self.store.load_samples(int(self.config['max_records']))
-        except sqlite3.Error:
-            return
-        merged = {record.get('timestamp'): record for record in self.history}
-        for row in rows:
-            merged.setdefault(row.get('timestamp'), row)
-        ordered = sorted(merged, key=lambda stamp: str(stamp or ''))
-        self.history = [merged[stamp] for stamp in ordered][-int(self.config['max_records']):]
-
     def _save_history(self):
-        """Grava amostras novas, energia e totais por mês/dia em uma transação.
+        """Grava somente energia e agregados de hora/dia/mês.
 
         A interface e o serviço do Windows podem apontar para a mesma pasta
-        (`POWERMONITOR_DATA_DIR`). Com o SQLite cada amostra é um
-        `INSERT OR IGNORE` por `timestamp` (nada é sobrescrito), a energia nunca
-        regride e, para os totais, fica o período que cobre mais tempo — somar
-        dois processos que coletaram o mesmo intervalo duplicaria a energia.
+        (`POWERMONITOR_DATA_DIR`). A energia nunca regride e, para os totais,
+        fica o período que cobre mais tempo — somar dois processos que
+        coletaram o mesmo intervalo duplicaria a energia.
         """
         self._ensure_storage_dir()
         with self.lock:
-            pending = self._pending
-            self._pending = []
             energy = self.energy_kwh
+            hourly = {key: dict(bucket) for key, bucket in self.hourly.items()}
             monthly = {key: dict(bucket) for key, bucket in self.monthly.items()}
             daily = {key: dict(bucket) for key, bucket in self.daily.items()}
             discard = self._discard_disk      # vem de reset_history()
@@ -567,22 +581,20 @@ class PowerMonitor:
 
         try:
             result = self.store.save(
-                records=pending, energy_kwh=energy,
+                energy_kwh=energy,
                 max_records=int(self.config['max_records']),
-                buckets={'month': monthly, 'day': daily},
+                buckets={'hour': hourly, 'month': monthly, 'day': daily},
                 weight=_bucket_weight, reset=discard)
         except sqlite3.Error as exc:
-            with self.lock:      # devolve as amostras para a próxima tentativa
-                self._pending = pending + self._pending
             self.last_error = f'Erro ao salvar histórico: {exc}'
             return
 
         with self.lock:
             self.energy_kwh = float(result.get('energy_kwh') or 0.0)
             if not discard:
+                self.hourly = result['buckets'].get('hour') or self.hourly
                 self.monthly = result['buckets'].get('month') or self.monthly
                 self.daily = result['buckets'].get('day') or self.daily
-                self._adopt_disk_samples()
         self._samples_since_save = 0
         self._maybe_prune()
 
@@ -613,11 +625,10 @@ class PowerMonitor:
             self.last_error = f'Falha na retenção do histórico: {exc}'
 
     def prune(self, retention_days=None, vacuum=True):
-        """Apaga amostras e alertas mais antigos que `retention_days`.
+        """Apaga horas e alertas mais antigos que `retention_days`.
 
-        Os totais por mês/dia e a energia acumulada são preservados: só as
-        amostras individuais e o histórico de alertas envelhecem. Devolve
-        `{'samples': n, 'alerts': n, 'vacuumed': bool}`.
+        Dias, meses e a energia acumulada ficam: são o relatório permanente.
+        Devolve `{'hours': n, 'alerts': n, 'vacuumed': bool}`.
         """
         try:
             days = int(retention_days if retention_days is not None
@@ -625,20 +636,22 @@ class PowerMonitor:
         except (TypeError, ValueError):
             days = 0
         if days <= 0:
-            return {'samples': 0, 'alerts': 0, 'vacuumed': False}
+            return {'hours': 0, 'alerts': 0, 'vacuumed': False}
         cut = (datetime.now() - timedelta(days=days)).isoformat(timespec='seconds')
-        removed = self.store.prune(samples_before=cut, alerts_before=cut)
+        cut_hour = cut[:13]
+        removed = self.store.prune(hours_before=cut, samples_before=cut,
+                                   alerts_before=cut)
         with self.lock:
-            self.history = [record for record in self.history
-                            if str(record.get('timestamp') or '') >= cut]
+            self.hourly = {key: bucket for key, bucket in self.hourly.items()
+                           if key >= cut_hour}
         vacuumed = False
-        if vacuum and (removed['samples'] or removed['alerts']):
+        if vacuum and (removed['hours'] or removed['samples'] or removed['alerts']):
             try:
                 self.store.vacuum()
                 vacuumed = True
             except sqlite3.Error as exc:
                 self.last_error = f'Falha ao compactar o banco: {exc}'
-        return {'samples': removed['samples'], 'alerts': removed['alerts'],
+        return {'hours': removed['hours'], 'alerts': removed['alerts'],
                 'vacuumed': vacuumed}
 
     # ------------------------------------------------------------------ leitura
@@ -810,11 +823,6 @@ class PowerMonitor:
         with self.lock:
             self._accumulate_energy(record)
             self._register_buckets(record)
-            self.history.append(record)
-            self._pending.append(record)
-            max_records = int(self.config['max_records'])
-            if len(self.history) > max_records:
-                self.history = self.history[-max_records:]
             self._last_record = record
             self._samples_since_save += 1
             should_persist = self._samples_since_save >= int(self.config.get('persist_every') or 20)
@@ -854,12 +862,15 @@ class PowerMonitor:
         return max(10.0, 4.0 * float(self.config['sample_interval']))
 
     def _register_buckets(self, record):
-        """Soma a amostra aos totais persistidos por mês e por dia."""
+        """Soma a amostra aos agregados de hora, dia e mês."""
         gap = self._max_gap()
         cost = {'price_per_kwh': self.price_per_kwh, 'code': self.currency['code']}
-        state = _add_to_bucket(self.monthly, record, self._last_bucket_state,
-                               gap, MONTH_FORMAT, cost)
-        _add_to_bucket(self.daily, record, self._last_bucket_state, gap, DAY_FORMAT, cost)
+        state = _add_to_bucket(self.hourly, record, self._last_bucket_state,
+                               gap, HOUR_FORMAT, cost)
+        _add_to_bucket(self.monthly, record, self._last_bucket_state,
+                       gap, MONTH_FORMAT, cost)
+        _add_to_bucket(self.daily, record, self._last_bucket_state,
+                       gap, DAY_FORMAT, cost)
         if state is not None:
             self._last_bucket_state = state
 
@@ -946,11 +957,42 @@ class PowerMonitor:
             return []
         return self.alert_system.history(limit)
 
+    def _hourly_record(self, key, bucket):
+        """Converte um balde horário no formato que o dashboard consome."""
+        try:
+            start = datetime.strptime(key, HOUR_FORMAT)
+        except (TypeError, ValueError):
+            return None
+        samples = max(1, int(bucket.get('samples') or 0))
+        energy = float(bucket.get('energy_kwh') or 0.0)
+        temp_count = int(bucket.get('temp_count') or 0)
+        return {
+            'timestamp': start.isoformat(timespec='seconds'),
+            'total_power_watts': round(float(bucket.get('power_sum') or 0.0) / samples, 2),
+            'cpu_percent': round(float(bucket.get('cpu_sum') or 0.0) / samples, 1),
+            'gpu_percent': round(float(bucket.get('gpu_sum') or 0.0) / samples, 1),
+            'ram_percent': round(float(bucket.get('ram_sum') or 0.0) / samples, 1),
+            'cpu_temp': (round(float(bucket.get('temp_sum') or 0.0) / temp_count, 1)
+                         if temp_count else None),
+            'accuracy': 'agregado',
+            'energy_kwh': round(energy, 6),
+            'cost': self._bucket_cost(bucket, energy),
+            'currency': bucket.get('currency'),
+            'samples': samples,
+            'max_power_watts': round(float(bucket.get('max_power_watts') or 0.0), 2),
+            'min_power_watts': round(float(bucket.get('min_power_watts') or 0.0), 2),
+            'seconds': round(float(bucket.get('seconds') or 0.0), 2),
+        }
+
     def get_history(self, limit=None):
+        """Histórico por hora (não por amostra), do mais antigo ao mais novo."""
         with self.lock:
-            if limit:
-                return list(self.history[-int(limit):])
-            return list(self.history)
+            buckets = sorted((key, dict(bucket)) for key, bucket in self.hourly.items())
+        records = [record for key, bucket in buckets
+                   for record in [self._hourly_record(key, bucket)] if record is not None]
+        if limit:
+            records = records[-int(limit):]
+        return records
 
     def _bucket_cost(self, bucket, energy):
         """Custo do período no preço que valia nele.
@@ -1077,30 +1119,26 @@ class PowerMonitor:
         }
 
     def reset_history(self):
-        """Zera amostras, energia, totais por mês/dia — no banco também."""
+        """Zera as horas, os totais de dia/mês e a energia — no banco também."""
         with self.lock:
-            self.history = []
+            self.hourly = {}
             self.energy_kwh = 0.0
             self.monthly = {}
             self.daily = {}
-            self._pending = []
             self._last_record = None
             self._last_bucket_state = None
             self._discard_disk = True     # o reset vale contra o que está no banco
         self._save_history()
 
     def add_records(self, records):
-        """Anexa registros externos (ex.: CSV importado) ao histórico."""
+        """Agrega registros externos (ex.: CSV importado) em hora/dia/mês."""
         with self.lock:
             added = [r for r in records if isinstance(r, dict)]
-            self.history.extend(added)
-            self.history = self.history[-int(self.config['max_records']):]
-            self._pending.extend(added)
             for record in added:
                 self._register_buckets(record)
             # A importação é retroativa: o próximo intervalo continua sendo
             # medido a partir da última amostra viva, como em
-            # `_accumulate_energy` (que usa `_last_record`, não o histórico).
+            # `_accumulate_energy` (que usa `_last_record`).
             live = _bucket_state(self._last_record)
             if live is not None:
                 self._last_bucket_state = live
@@ -1108,57 +1146,74 @@ class PowerMonitor:
 
     def get_statistics(self):
         with self.lock:
-            history = list(self.history)
+            hourly = sorted((key, dict(bucket)) for key, bucket in self.hourly.items())
+            # Dias (e, na falta deles, meses) são permanentes: as médias e o
+            # total de leituras não caem quando `max_records` corta horas.
+            buckets = (sorted((key, dict(bucket)) for key, bucket in self.daily.items())
+                       or hourly
+                       or sorted((key, dict(bucket)) for key, bucket in self.monthly.items()))
+            last_raw = dict(self._last_record) if self._last_record else None
             energy_kwh = self.energy_kwh
 
         sources = self.sensor.status()
         sources['temp'] = self.temperature.source or 'nenhuma'
+        samples = sum(int(bucket.get('samples') or 0) for _, bucket in buckets)
+        power_sum = sum(float(bucket.get('power_sum') or 0.0) for _, bucket in buckets)
+        cpu_sum = sum(float(bucket.get('cpu_sum') or 0.0) for _, bucket in buckets)
+        gpu_sum = sum(float(bucket.get('gpu_sum') or 0.0) for _, bucket in buckets)
+        ram_sum = sum(float(bucket.get('ram_sum') or 0.0) for _, bucket in buckets)
+        max_values = [float(bucket.get('max_power_watts')) for _, bucket in buckets
+                      if bucket.get('max_power_watts') is not None]
+        min_values = [float(bucket.get('min_power_watts')) for _, bucket in buckets
+                      if bucket.get('min_power_watts') is not None]
         stats = {
             'version': __version__,
-            'total_samples': len(history),
+            'total_samples': samples,
             'session_start': self.start_time.isoformat(timespec='seconds'),
-            'avg_power_watts': 0.0,
-            'max_power_watts': 0.0,
-            'min_power_watts': 0.0,
+            'avg_power_watts': round(power_sum / samples, 2) if samples else 0.0,
+            'max_power_watts': round(max(max_values), 2) if max_values else 0.0,
+            'min_power_watts': round(min(min_values), 2) if min_values else 0.0,
             'current_power_watts': 0.0,
             'current_cpu_percent': 0.0,
             'current_gpu_percent': 0.0,
             'current_ram_percent': 0.0,
             'cpu_temp': None,
-            'avg_cpu_percent': 0.0,
-            'avg_gpu_percent': 0.0,
-            'avg_ram_percent': 0.0,
+            'avg_cpu_percent': round(cpu_sum / samples, 2) if samples else 0.0,
+            'avg_gpu_percent': round(gpu_sum / samples, 2) if samples else 0.0,
+            'avg_ram_percent': round(ram_sum / samples, 2) if samples else 0.0,
             'total_energy_kwh': round(energy_kwh, 6),
             'currency': dict(self.cost['currency']),
             'price_per_kwh': round(self.price_per_kwh, 6),
             'total_cost': self._total_cost(energy_kwh),
             'today': self._today_summary(),
-            'accuracy': 'baixa',
+            'accuracy': 'agregado' if buckets else 'baixa',
             'sources': sources,
             'last_timestamp': None,
             'sample_interval': self.config['sample_interval'],
         }
-        if not history:
-            return stats
-
-        powers = [record.get('total_power_watts', 0.0) for record in history]
-        count = len(powers)
-        last = history[-1]
-        stats.update({
-            'avg_power_watts': round(sum(powers) / count, 2),
-            'max_power_watts': round(max(powers), 2),
-            'min_power_watts': round(min(powers), 2),
-            'current_power_watts': round(last.get('total_power_watts', 0.0), 2),
-            'current_cpu_percent': last.get('cpu_percent', 0.0),
-            'current_gpu_percent': last.get('gpu_percent', 0.0),
-            'current_ram_percent': last.get('ram_percent', 0.0),
-            'cpu_temp': last.get('cpu_temp'),
-            'avg_cpu_percent': round(sum(r.get('cpu_percent', 0.0) for r in history) / count, 2),
-            'avg_gpu_percent': round(sum(r.get('gpu_percent', 0.0) for r in history) / count, 2),
-            'avg_ram_percent': round(sum(r.get('ram_percent', 0.0) for r in history) / count, 2),
-            'accuracy': last.get('accuracy', 'baixa'),
-            'last_timestamp': last.get('timestamp'),
-        })
+        # A leitura atual vem da última amostra viva; depois de um reinício,
+        # usa a média da última hora, que é o dado mais novo persistido.
+        if last_raw:
+            stats.update({
+                'current_power_watts': round(last_raw.get('total_power_watts', 0.0), 2),
+                'current_cpu_percent': last_raw.get('cpu_percent', 0.0),
+                'current_gpu_percent': last_raw.get('gpu_percent', 0.0),
+                'current_ram_percent': last_raw.get('ram_percent', 0.0),
+                'cpu_temp': last_raw.get('cpu_temp'),
+                'accuracy': last_raw.get('accuracy', 'baixa'),
+                'last_timestamp': last_raw.get('timestamp'),
+            })
+        elif hourly:
+            last = self._hourly_record(*hourly[-1])
+            if last:
+                stats.update({
+                    'current_power_watts': last['total_power_watts'],
+                    'current_cpu_percent': last['cpu_percent'],
+                    'current_gpu_percent': last['gpu_percent'],
+                    'current_ram_percent': last['ram_percent'],
+                    'cpu_temp': last['cpu_temp'],
+                    'last_timestamp': last['timestamp'],
+                })
         return stats
 
     # -------------------------------------------------------------- ajustes

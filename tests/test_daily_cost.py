@@ -31,8 +31,6 @@ class DailyTotalsTests(unittest.TestCase):
     def _ingest(self, monitor, records):
         for record in records:
             monitor._register_buckets(record)
-            monitor.history.append(record)
-            monitor._pending.append(record)
             monitor._last_record = record
 
     def test_diario_separa_por_dia(self):
@@ -109,8 +107,6 @@ class CostTests(unittest.TestCase):
     def _ingest(self, monitor, records):
         for record in records:
             monitor._register_buckets(record)
-            monitor.history.append(record)
-            monitor._pending.append(record)
             monitor._last_record = record
 
     def test_padrao_e_usd_e_sem_preco(self):

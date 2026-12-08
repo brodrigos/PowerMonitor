@@ -8,19 +8,19 @@ serviço não apagarem as amostras um do outro. Isso custava I/O constante,
 crescia com a retenção e era frágil: energia e totais mensais eram mesclados
 "no melhor esforço" na hora de gravar.
 
-Agora:
+Agora o banco guarda somente **agregados**: uma linha por hora, uma por dia e
+uma por mês (`buckets`), não uma linha por amostra.
 
-- cada amostra é um `INSERT OR IGNORE` por `timestamp` (a chave primária),
-  então gravar só escreve o que é novo e dois processos na mesma pasta
-  simplesmente se somam, sem sobrescrever nada;
-- os totais por mês e por dia ficam em linhas próprias (`buckets`), versionados
-  junto do histórico, e sobrevivem ao descarte das amostras antigas quando um
-  mês excede `max_records`;
+- cada amostra atualiza o balde da hora/dia/mês em memória; periodicamente o
+  processo grava esses baldes (energia, média/máx/mín, tempo coberto, custo),
+  então o arquivo cresce no máximo uma linha por hora em vez de uma por
+  coleta;
 - WAL + `busy_timeout` deixam a leitura acontecer enquanto outra instância
   grava;
-- migração: se o banco não existe (ou está vazio) e há um
-  `consumption_history.json` na mesma pasta, o conteúdo dele é importado —
-  nada é apagado do disco.
+- migração: um banco antigo com a tabela `samples` é agregado nos baldes e as
+  amostras cruas são apagadas; se não existe banco e há um
+  `consumption_history.json` na mesma pasta, o conteúdo dele também é
+  agregado — nada é apagado do disco.
 
 O banco é um arquivo só (`consumption_history.db` + `-wal`/`-shm`), sem
 servidor, sem dependência nova (o `sqlite3` vem com o Python).
@@ -35,7 +35,7 @@ import sqlite3
 import threading
 from datetime import datetime
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -64,6 +64,9 @@ CREATE TABLE IF NOT EXISTS buckets (
     energy_kwh REAL NOT NULL DEFAULT 0,
     samples INTEGER NOT NULL DEFAULT 0,
     power_sum REAL NOT NULL DEFAULT 0,
+    cpu_sum REAL NOT NULL DEFAULT 0,
+    gpu_sum REAL NOT NULL DEFAULT 0,
+    ram_sum REAL NOT NULL DEFAULT 0,
     max_power_watts REAL,
     min_power_watts REAL,
     temp_sum REAL NOT NULL DEFAULT 0,
@@ -99,15 +102,18 @@ CREATE INDEX IF NOT EXISTS alerts_by_time ON alerts(timestamp);
 SAMPLE_COLUMNS = ('total_power_watts', 'dc_watts', 'cpu_percent', 'gpu_percent',
                   'ram_percent', 'cpu_temp', 'accuracy', 'measured_watts')
 
-BUCKET_FIELDS = ('energy_kwh', 'samples', 'power_sum', 'max_power_watts',
-                 'min_power_watts', 'temp_sum', 'temp_count', 'seconds',
-                 'cost', 'currency')
+BUCKET_FIELDS = ('energy_kwh', 'samples', 'power_sum', 'cpu_sum', 'gpu_sum',
+                 'ram_sum', 'max_power_watts', 'min_power_watts', 'temp_sum',
+                 'temp_count', 'seconds', 'cost', 'currency')
 
 # Colunas que a versão 2 acrescentou em `buckets`; bancos antigos ganham a
 # coluna no primeiro acesso (SQLite não aceita ADD COLUMN IF NOT EXISTS).
 MIGRATIONS = (
     ('buckets', 'cost', 'REAL NOT NULL DEFAULT 0'),
     ('buckets', 'currency', 'TEXT'),
+    ('buckets', 'cpu_sum', 'REAL NOT NULL DEFAULT 0'),
+    ('buckets', 'gpu_sum', 'REAL NOT NULL DEFAULT 0'),
+    ('buckets', 'ram_sum', 'REAL NOT NULL DEFAULT 0'),
 )
 
 
@@ -118,6 +124,9 @@ def bucket_from_row(row):
         'energy_kwh': float(row['energy_kwh'] or 0.0),
         'samples': int(row['samples'] or 0),
         'power_sum': float(row['power_sum'] or 0.0),
+        'cpu_sum': float(row['cpu_sum'] or 0.0),
+        'gpu_sum': float(row['gpu_sum'] or 0.0),
+        'ram_sum': float(row['ram_sum'] or 0.0),
         'max_power_watts': row['max_power_watts'],
         'min_power_watts': row['min_power_watts'],
         'temp_sum': float(row['temp_sum'] or 0.0),
@@ -281,6 +290,12 @@ class HistoryStore:
             'DELETE FROM samples WHERE timestamp NOT IN '
             '(SELECT timestamp FROM samples ORDER BY timestamp DESC LIMIT ?)',
             (int(max_records),))
+        # O limite histórico de amostras agora vale para as horas: dias e
+        # meses são relatórios permanentes e não entram neste corte.
+        connection.execute(
+            "DELETE FROM buckets WHERE kind='hour' AND key NOT IN "
+            "(SELECT key FROM buckets WHERE kind='hour' ORDER BY key DESC LIMIT ?)",
+            (int(max_records),))
 
     def load_samples(self, limit=None):
         with self._session() as connection:
@@ -294,9 +309,16 @@ class HistoryStore:
             return [self._row_to_record(row) for row in rows]
 
     def count_samples(self):
+        """Linhas cruas restantes (normalmente 0 após a migração)."""
         with self._session() as connection:
             return int(connection.execute('SELECT COUNT(*) AS total FROM samples')
                        .fetchone()['total'])
+
+    def clear_samples(self):
+        """Apaga as amostras cruas depois de agregá-las nos baldes."""
+        with self._write() as connection:
+            cursor = connection.execute('DELETE FROM samples')
+        return max(0, cursor.rowcount)
 
     # ---------------------------------------------------------------- buckets
     def load_buckets(self, kind):
@@ -317,10 +339,13 @@ class HistoryStore:
                 return
         connection.execute(
             'INSERT INTO buckets(kind, key, energy_kwh, samples, power_sum, '
-            'max_power_watts, min_power_watts, temp_sum, temp_count, seconds, '
-            'cost, currency) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) '
+            'cpu_sum, gpu_sum, ram_sum, max_power_watts, min_power_watts, '
+            'temp_sum, temp_count, seconds, cost, currency) '
+            'VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) '
             'ON CONFLICT(kind, key) DO UPDATE SET energy_kwh=excluded.energy_kwh, '
             'samples=excluded.samples, power_sum=excluded.power_sum, '
+            'cpu_sum=excluded.cpu_sum, gpu_sum=excluded.gpu_sum, '
+            'ram_sum=excluded.ram_sum, '
             'max_power_watts=excluded.max_power_watts, '
             'min_power_watts=excluded.min_power_watts, temp_sum=excluded.temp_sum, '
             'temp_count=excluded.temp_count, seconds=excluded.seconds, '
@@ -329,6 +354,9 @@ class HistoryStore:
              float(bucket.get('energy_kwh') or 0.0),
              int(bucket.get('samples') or 0),
              float(bucket.get('power_sum') or 0.0),
+             float(bucket.get('cpu_sum') or 0.0),
+             float(bucket.get('gpu_sum') or 0.0),
+             float(bucket.get('ram_sum') or 0.0),
              bucket.get('max_power_watts'),
              bucket.get('min_power_watts'),
              float(bucket.get('temp_sum') or 0.0),
@@ -340,18 +368,20 @@ class HistoryStore:
     # ------------------------------------------------------------------ gravar
     def save(self, records=(), energy_kwh=None, max_records=None, buckets=None,
              weight=None, reset=False):
-        """Grava amostras novas, energia e totais em uma única transação.
+        """Grava a energia e os agregados de hora/dia/mês numa transação.
 
-        - `records`: amostras ainda não gravadas (duplicadas são ignoradas);
+        - `records`: amostras cruas usadas apenas na migração de bancos
+          antigos; o uso normal passa uma sequência vazia;
         - `energy_kwh`: contador vitalício; nunca regride (`max` com o disco);
-        - `buckets`: `{'month': {...}, 'day': {...}}`. Para cada chave fica o
-          registro com maior "peso" (`weight`), porque somar dois processos que
-          coletaram o mesmo intervalo duplicaria a energia;
-        - `reset`: apaga amostras e totais antes de gravar (usado por
+        - `buckets`: `{'hour': {...}, 'day': {...}, 'month': {...}}`. Para cada
+          chave fica o registro com maior "peso" (`weight`), porque somar dois
+          processos que coletaram o mesmo intervalo duplicaria a energia;
+        - `max_records`: limita as horas guardadas (dias/meses são permanentes);
+        - `reset`: apaga amostras e baldes antes de gravar (usado por
           `reset_history`).
 
-        Devolve `{'energy_kwh': float, 'buckets': {'month': {...}, 'day': {...}}}`
-        com o estado efetivamente gravado.
+        Devolve `{'energy_kwh': float, 'buckets': {...}}` com o estado
+        efetivamente gravado depois do merge e do limite.
         """
         weight = weight or (lambda bucket: (float(bucket.get('seconds') or 0.0),))
         buckets = buckets or {}
@@ -370,17 +400,19 @@ class HistoryStore:
                     'measured_watts, extra) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                     self._record_to_row(record))
 
-            self._trim(connection, max_records)
-
             stored_energy = float(self._meta(connection, 'energy_kwh', 0.0) or 0.0)
             if energy_kwh is not None and float(energy_kwh) > stored_energy:
                 stored_energy = float(energy_kwh)
                 self._set_meta(connection, 'energy_kwh', stored_energy)
 
-            effective = {}
             for kind, mapping in buckets.items():
                 for bucket in (mapping or {}).values():
                     self._merge_bucket(connection, kind, bucket, weight)
+
+            # Depois do merge, para o novo balde também respeitar o limite.
+            self._trim(connection, max_records)
+            effective = {}
+            for kind in buckets:
                 rows = connection.execute('SELECT * FROM buckets WHERE kind=? ORDER BY key',
                                           (kind,)).fetchall()
                 effective[kind] = {row['key']: bucket_from_row(row) for row in rows}
@@ -436,15 +468,24 @@ class HistoryStore:
                        .fetchone()['total'])
 
     # ------------------------------------------------------ retenção e espaço
-    def prune(self, samples_before=None, alerts_before=None, keep_alerts=None):
-        """Apaga amostras/alertas antigos (os totais por mês e dia ficam).
+    def prune(self, samples_before=None, alerts_before=None, keep_alerts=None,
+              hours_before=None):
+        """Apaga horas/amostras cruas e alertas antigos.
 
-        `samples_before`/`alerts_before` são timestamps ISO (exclusivo abaixo
-        deles). `keep_alerts` mantém somente os N alertas mais recentes.
-        Devolve `{'samples': n, 'alerts': n}`.
+        `hours_before`/`alerts_before` são timestamps ISO (exclusivo abaixo
+        deles); `samples_before` também limpa uma tabela `samples` legada.
+        Dias e meses ficam: são o acumulado permanente. `keep_alerts` mantém
+        somente os N alertas mais recentes. Devolve
+        `{'hours': n, 'samples': n, 'alerts': n}`.
         """
-        removed = {'samples': 0, 'alerts': 0}
+        removed = {'hours': 0, 'samples': 0, 'alerts': 0}
         with self._write() as connection:
+            cutoff_hour = str(hours_before or samples_before or '')[:13]
+            if cutoff_hour:
+                cursor = connection.execute(
+                    "DELETE FROM buckets WHERE kind='hour' AND key < ?",
+                    (cutoff_hour,))
+                removed['hours'] = max(0, cursor.rowcount)
             if samples_before:
                 cursor = connection.execute('DELETE FROM samples WHERE timestamp < ?',
                                             (str(samples_before),))
@@ -481,12 +522,22 @@ class HistoryStore:
                 size = os.path.getsize(self.path)
             except OSError:
                 pass
+            # Os dias são permanentes; as horas podem ser cortadas por
+            # `max_records`, então o total de leituras não pode depender delas.
+            aggregate_samples = int(connection.execute(
+                "SELECT COALESCE(SUM(samples), 0) AS total FROM buckets WHERE kind='day'")
+                .fetchone()['total'])
             return {
                 'engine': 'sqlite',
                 'path': self.path,
                 'schema_version': connection.execute('PRAGMA user_version').fetchone()[0],
-                'samples': int(connection.execute('SELECT COUNT(*) AS total FROM samples')
-                               .fetchone()['total']),
+                # `samples` agora é o total de leituras representadas pelos
+                # baldes, não linhas cruas; `raw_samples` deve ser 0.
+                'samples': aggregate_samples,
+                'raw_samples': int(connection.execute(
+                    'SELECT COUNT(*) AS total FROM samples').fetchone()['total']),
+                'hours': len(connection.execute('SELECT key FROM buckets WHERE kind=?'
+                                                ' ORDER BY key', ('hour',)).fetchall()),
                 'months': len(connection.execute('SELECT key FROM buckets WHERE kind=?'
                                                  ' ORDER BY key', ('month',)).fetchall()),
                 'days': len(connection.execute('SELECT key FROM buckets WHERE kind=?'

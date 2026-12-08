@@ -6,7 +6,7 @@ O objetivo do projeto é responder, com o menor erro possível: *quanto este com
 
 ## Capturas de tela
 
-Dashboard com potência AC, carga de CPU/GPU/RAM, energia da sessão, precisão informada e o gráfico das últimas amostras:
+Dashboard com potência AC, carga de CPU/GPU/RAM, energia da sessão, precisão informada e o gráfico da potência média por hora:
 
 ![Dashboard do PowerMonitor com potência, energia e gráfico em tempo real](screenshots/dashboard.png)
 
@@ -16,7 +16,7 @@ Dashboard web (`python main.py --web`), que serve a mesma leitura no navegador v
 
 Histórico persistido em disco — recarregado ao abrir o app e filtrável:
 
-![Aba Histórico com as amostras salvas](screenshots/historico.png)
+![Aba Histórico com as horas salvas](screenshots/historico.png)
 
 Configurações do modelo (TDP, fonte, calibração):
 
@@ -90,7 +90,7 @@ O dashboard web é a interface completa do app: os botões **⚙️ Configuraç�
 
 Em **Configurações** ficam o intervalo de amostragem, a retenção, o perfil (TDP da CPU/GPU, fonte e selo 80 PLUS, monitor), a calibração, o **preço do kWh com a moeda** (USD por padrão: `0.17` significa US$ 0,17/kWh) e a tomada inteligente. Em **Alertas** ficam os limites de potência, temperatura, CPU e RAM, o cooldown, as amostras consecutivas e o webhook (Discord, Slack, Telegram ou genérico). O token do Telegram e a URL do webhook não voltam pela API; deixe o campo vazio para manter o que já está gravado e use **Remover a URL do webhook** para apagá-la.
 
-O histórico e os alertas continuam no SQLite (`data/consumption_history.db`). A linha "Histórico em sqlite" no rodapé de Configurações mostra o arquivo e a quantidade de amostras. A API não tem autenticação: faça essas alterações em uma rede confiável.
+O histórico e os alertas continuam no SQLite (`data/consumption_history.db`). A linha "Histórico em sqlite" no rodapé de Configurações mostra o arquivo, as leituras somadas e quantas horas, dias e meses estão gravados. A API não tem autenticação: faça essas alterações em uma rede confiável.
 
 ### Serviço do Windows (dashboard sem janela)
 
@@ -117,7 +117,7 @@ python service_windows.py debug    :: primeiro plano, útil para ver o erro no c
 
 Se o serviço não subir, o motivo fica em `data\logs\service.log` e no Visualizador de Eventos (origem `PowerMonitorService`). O comando `status` retorna código 0 apenas quando o serviço está realmente em execução (parado ou inexistente devolve erro), o que permite usar em scripts.
 
-No instalador `.exe`, o desinstalador remove o serviço e o programa, mas **preserva `data\`** (histórico e configuração); o serviço usa `{app}\data`, indicada em `{app}\service\data_dir.txt`, e a mesma pasta é usada pela interface quando ela é rodada do código-fonte. Assim, TDP, calibração e histórico configurados em uma valem para a outra. Já o `desinstalar.bat` do ZIP apaga `%LOCALAPPDATA%\PowerMonitor` inteira, incluindo `data\`: copie o histórico antes, se quiser mantê-lo. Como os dois podem salvar ao mesmo tempo, o histórico fica em SQLite com uma linha por `timestamp`: cada processo insere só as suas amostras, em vez de um sobrescrever o outro.
+No instalador `.exe`, o desinstalador remove o serviço e o programa, mas **preserva `data\`** (histórico e configuração); o serviço usa `{app}\data`, indicada em `{app}\service\data_dir.txt`, e a mesma pasta é usada pela interface quando ela é rodada do código-fonte. Assim, TDP, calibração e histórico configurados em uma valem para a outra. Já o `desinstalar.bat` do ZIP apaga `%LOCALAPPDATA%\PowerMonitor` inteira, incluindo `data\`: copie o histórico antes, se quiser mantê-lo. Como os dois podem salvar ao mesmo tempo, o histórico fica em SQLite com uma linha por hora: cada processo soma as suas leituras no balde da hora, em vez de um sobrescrever o outro.
 
 Host e porta do serviço vêm de `data/config.json` (`"web": {"host": "0.0.0.0", "port": 8080}`), graváveis no próprio comando: `PowerMonitorService.exe install --host 0.0.0.0 --port 8080`. As variáveis `POWERMONITOR_HOST` e `POWERMONITOR_PORT` têm precedência. O padrão é `0.0.0.0:9090`: o dashboard atende a rede local e o Tailscale sem configuração; `--host 127.0.0.1` restringe a esta máquina. A API não tem autenticação. Logs em `data/logs/service.log` (no instalador `.exe`, `{app}\data\logs\service.log`).
 
@@ -132,7 +132,7 @@ A temperatura aparece no cartão **Temperatura**, na tabela do histórico e na A
 | Windows com LHM **até 0.9.4** ou OpenHardwareMonitor | WMI `root\LibreHardwareMonitor` / `root\OpenHardwareMonitor` | o LHM removeu o provider WMI na 0.9.5 |
 | Windows sem monitor de hardware | `MSAcpi_ThermalZoneTemperature` (`root\WMI`), consultado por PowerShell/CIM | existe por padrão, mas em muitas placas é a zona térmica do gabinete, não o die da CPU |
 
-O `psutil` não implementa `sensors_temperatures()` no Windows (só Linux, macOS e FreeBSD): a versão anterior caía no `except` e gravava `cpu_temp: null` em todas as amostras. Para a leitura exata do processador no Windows, abra o [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) como administrador e ligue o servidor web em **Options > Remote web server > Run** — o app lê o `data.json` sozinho. Sem nenhuma fonte, o dashboard mostra `N/A` em vez de inventar um número.
+O `psutil` não implementa `sensors_temperatures()` no Windows (só Linux, macOS e FreeBSD): a versão anterior caía no `except` e gravava `cpu_temp: null` em todas as leituras. Para a leitura exata do processador no Windows, abra o [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) como administrador e ligue o servidor web em **Options > Remote web server > Run** — o app lê o `data.json` sozinho. Sem nenhuma fonte, o dashboard mostra `N/A` em vez de inventar um número.
 
 Para conferir qual fonte está em uso: `python main.py --once` mostra `cpu_temp` e `cpu_temp_fonte`; `GET /api/info` traz o mesmo diagnóstico em `temperature`.
 
@@ -177,7 +177,7 @@ A barra de exportação do dashboard aceita um intervalo (campos *De/Até*): sem
 |---|---|
 | `GET /` | dashboard (`index.html`) |
 | `GET /api/stats` | estatísticas atuais (potência AC/DC, médias, kWh, custo com a moeda, energia e custo de hoje, precisão, fontes) |
-| `GET /api/history?limit=N` | histórico de amostras |
+| `GET /api/history?limit=N` | histórico agregado por hora (média de potência/CPU/GPU/RAM, energia, pico e mínimo) |
 | `GET /api/monthly?months=N` | relatório por mês: kWh, custo, potência média/pico, temperatura média e amostras |
 | `GET /api/daily?days=N` | relatório por dia, com os mesmos campos (gráfico dos últimos 30 dias no dashboard) |
 | `GET /api/export?format=csv\|json&days=N` | baixa o histórico como arquivo (o mesmo CSV/JSON que a interface exporta); `start=AAAA-MM-DD&end=AAAA-MM-DD` troca os N dias por um intervalo (inclusivo), e `days=0` leva tudo |
@@ -189,13 +189,13 @@ A barra de exportação do dashboard aceita um intervalo (campos *De/Até*): sem
 
 ### Armazenamento (SQLite)
 
-O histórico vive em `data/consumption_history.db` (SQLite, `sqlite3` do próprio Python — sem servidor nem dependência nova). Cada amostra é um `INSERT OR IGNORE` por `timestamp`: gravar só escreve o que é novo, e a interface e o serviço do Windows podem apontar para o mesmo arquivo (`POWERMONITOR_DATA_DIR`) sem um apagar as amostras do outro. WAL e `busy_timeout` deixam a leitura acontecer enquanto outra instância grava.
+O histórico vive em `data/consumption_history.db` (SQLite, `sqlite3` do próprio Python — sem servidor nem dependência nova). **Não há uma linha por amostra**: o banco guarda um balde por hora (`YYYY-MM-DDTHH`), um por dia (`YYYY-MM-DD`) e um por mês (`YYYY-MM`). Cada balde soma energia, leituras, potência (soma, pico, mínimo) e CPU/GPU/RAM; a cada 20 leituras (padrão de `persist_every`) esse estado é gravado, e um reinício não perde mais do que o último lote. Interface e serviço do Windows podem apontar para o mesmo arquivo (`POWERMONITOR_DATA_DIR`) sem um sobrescrever o outro; WAL e `busy_timeout` deixam a leitura acontecer enquanto outra instância grava.
 
-Os totais por mês e por dia ficam em tabelas próprias, somados a cada coleta, e por isso cobrem toda a vida do app mesmo que `max_records` (10.000 amostras, ~8 h com o intervalo padrão) já tenha descartado as amostras antigas. Períodos sem coleta (app fechado, suspensão) não entram na conta: é o mesmo limite de lacuna da energia total, e cada intervalo é contabilizado no mês/dia da amostra mais nova.
+`max_records` agora limita as **horas** guardadas (10.000 horas ≈ 13 meses no padrão), não as leituras. Os totais por dia e por mês ficam em tabelas próprias e cobrem toda a vida do app mesmo que as horas antigas já tenham sido descartadas. Períodos sem coleta (app fechado, suspensão) não entram na conta: é o mesmo limite de lacuna da energia total, e cada intervalo é contabilizado no mês/dia da leitura mais nova.
 
-Quem já tinha o `consumption_history.json` de versões anteriores não perde nada: na primeira abertura o JSON é importado para o banco e **o arquivo original fica onde está**. Os totais mensais do arquivo são preservados e os diários (que o JSON não tinha) são reconstruídos a partir das amostras retidas.
+Bancos antigos são migrados automaticamente na primeira abertura: as amostras cruas (tabela `samples` ou o `consumption_history.json`) são agregadas em hora/dia/mês, os totais mensais existentes são preservados e as linhas cruas são apagadas. O JSON original fica onde está. Depois da migração, `samples` permanece vazia.
 
-Os alertas disparados também ficam no banco (tabela `alerts`, com o resultado do webhook), então "o que aconteceu ontem" sobrevive ao reinício do serviço. **Retenção**: `"retention_days": 30` em `data/config.json` (0 é o padrão e guarda tudo) apaga amostras e alertas mais antigos uma vez por dia, com `VACUUM` para devolver o espaço — os totais por mês/dia e a energia acumulada nunca são apagados.
+Os alertas disparados também ficam no banco (tabela `alerts`, com o resultado do webhook), então "o que aconteceu ontem" sobrevive ao reinício do serviço. **Retenção**: `"retention_days": 30` em `data/config.json` (0 é o padrão e guarda tudo) apaga as **horas** e os alertas mais antigos uma vez por dia, com `VACUUM` para devolver o espaço — os totais por dia/mês e a energia acumulada nunca são apagados.
 
 ### Custo da energia (qualquer moeda)
 
@@ -219,7 +219,7 @@ Uma tomada na rede (Shelly, Tasmota ou qualquer endpoint que devolva a potência
 "plug": { "enabled": true, "type": "shelly", "url": "http://192.168.0.50/status", "interval": 30 }
 ```
 
-A cada `interval` segundos o app lê a potência real, grava `measured_watts` na amostra (aparece no CSV exportado) e acumula o par modelo × tomada. O ajuste de escala/offset só é aplicado quando todas as travas passam: pelo menos 120 pares, cargas variadas (amplitude ≥ 40 W), R² ≥ 0,9 e pelo menos 5% de melhora no erro médio em relação à calibração atual — no máximo uma vez por hora. Sem tomada configurada nada muda, e o `--calibrate` manual continua valendo. O estado fica em `GET /api/plug` e `GET /api/info`.
+A cada `interval` segundos o app lê a potência real, acumula o par modelo × tomada para a calibração e soma a leitura aos agregados da hora. O ajuste de escala/offset só é aplicado quando todas as travas passam: pelo menos 120 pares, cargas variadas (amplitude ≥ 40 W), R² ≥ 0,9 e pelo menos 5% de melhora no erro médio em relação à calibração atual — no máximo uma vez por hora. Sem tomada configurada nada muda, e o `--calibrate` manual continua valendo. O estado fica em `GET /api/plug` e `GET /api/info`.
 
 ### Alertas no dashboard e notificação externa
 
@@ -277,8 +277,8 @@ PowerMonitor/
 │   ├── power_model.py       # modelo físico, eficiência da fonte, calibração
 │   ├── sensors.py           # RAPL, NVML/nvidia-smi, hwmon AMD
 │   ├── temperature.py       # temperatura (psutil; LHM HTTP/WMI ou ACPI no Windows)
-│   ├── power_monitor.py     # coleta, energia (kWh), histórico, perfil detectado
-│   ├── storage.py           # histórico em SQLite (amostras, totais por mês/dia)
+│   ├── power_monitor.py     # coleta, energia (kWh), agregados por hora/dia/mês, perfil detectado
+│   ├── storage.py           # SQLite (buckets de hora, totais por dia/mês, migração)
 │   ├── smart_plug.py        # leitura da tomada inteligente (Shelly/Tasmota/genérico)
 │   ├── auto_calibration.py  # calibração automática com as travas de confiança
 │   ├── alert_system.py      # limites de potência/temperatura/CPU/RAM + webhook
@@ -299,7 +299,7 @@ PowerMonitor/
 - A temperatura no Windows vem do servidor web do LibreHardwareMonitor (quando ligado) ou do ACPI; o LHM 0.9.5+ não publica mais no WMI, e a zona ACPI pode representar a placa-mãe e não o die da CPU (algumas máquinas não a expõem).
 - Perdas de VRM, RGB, USB e watercooler customizado entram como `peripherals_watts` (Configurações).
 - Em notebook com bateria, a potência é calculada sem perdas de fonte e sem perdas de carga da bateria.
-- Buracos de coleta (app fechado, suspensão) não geram energia — o kWh acumulado é a soma das amostras reais.
+- Buracos de coleta (app fechado, suspensão) não geram energia — o kWh acumulado é a soma dos intervalos realmente medidos.
 - A calibração automática melhora a escala/offset do modelo, mas não mede o que o modelo não vê: se a tomada mede um filtro de linha inteiro, o valor inclui o que estiver ligado nele.
 - O custo é preço × kWh: tarifa por bandeira, imposto e taxa de iluminação só entram se você usar o custo médio real do seu kWh.
 

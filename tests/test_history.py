@@ -1,4 +1,9 @@
-"""Histórico persistido em SQLite: dois processos (GUI + serviço) na mesma pasta."""
+"""Histórico em SQLite: somente agregados de hora, dia e mês.
+
+A tabela `samples` existe apenas para migrar bancos antigos; depois da
+migração ela fica vazia. Os testes abaixo verificam justamente que nenhuma
+amostra crua é gravada e que os agregados sobrevivem a reinícios e retenção.
+"""
 
 import json
 import os
@@ -16,7 +21,9 @@ from modules.power_monitor import PowerMonitor  # noqa: E402
 
 
 def _record(timestamp, watts):
-    return {'timestamp': timestamp, 'total_power_watts': watts}
+    return {'timestamp': timestamp, 'total_power_watts': watts,
+            'cpu_percent': 10.0, 'gpu_percent': 0.0, 'ram_percent': 20.0,
+            'cpu_temp': None}
 
 
 class HistoryStoreTests(unittest.TestCase):
@@ -25,14 +32,16 @@ class HistoryStoreTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.path = os.path.join(self.directory.name, 'consumption_history.db')
 
-    def monitor(self):
-        return PowerMonitor({'storage_file': self.path, 'max_records': 100,
-                             'persist_every': 1})
+    def monitor(self, **overrides):
+        config = {'storage_file': self.path, 'max_records': 100,
+                  'persist_every': 1}
+        config.update(overrides)
+        return PowerMonitor(config)
 
-    def stored(self, monitor=None):
+    def stored_hours(self, monitor=None):
         monitor = monitor or self.monitor()
         monitor.store.ensure()
-        return monitor.store.load_samples()
+        return monitor.store.load_buckets('hour')
 
     def stored_energy(self):
         connection = sqlite3.connect(self.path)
@@ -42,18 +51,16 @@ class HistoryStoreTests(unittest.TestCase):
         finally:
             connection.close()
 
-    def test_dois_processos_nao_apagam_as_amostras_um_do_outro(self):
+    def test_dois_processos_agregam_horas_diferentes_sem_apagar_um_ao_outro(self):
         interface = self.monitor()
         servico = self.monitor()
 
         interface.add_records([_record('2026-12-07T10:00:00', 10.0)])
-        servico.add_records([_record('2026-12-07T10:00:03', 20.0)])
-        interface.add_records([_record('2026-12-07T10:00:06', 30.0)])
+        servico.add_records([_record('2026-12-07T12:00:00', 20.0)])
 
-        stamps = [record['timestamp'] for record in self.stored()]
-        self.assertEqual(stamps, ['2026-12-07T10:00:00',
-                                  '2026-12-07T10:00:03',
-                                  '2026-12-07T10:00:06'])
+        self.assertEqual(sorted(self.stored_hours()), ['2026-12-07T10', '2026-12-07T12'])
+        self.assertEqual(interface.store.count_samples(), 0)
+        self.assertEqual(servico.store.count_samples(), 0)
 
     def test_energia_nao_regride_quando_um_processo_salva_por_cima(self):
         interface = self.monitor()
@@ -65,29 +72,56 @@ class HistoryStoreTests(unittest.TestCase):
 
         self.assertAlmostEqual(self.stored_energy(), 1.5, places=6)
 
-    def test_a_mesma_amostra_nao_e_gravada_duas_vezes(self):
+    def test_nao_grava_amostras_cruas_e_agrega_por_hora(self):
         monitor = self.monitor()
-        record = _record('2026-12-07T10:00:00', 10.0)
+        monitor.add_records([
+            _record('2026-12-07T10:00:00', 10.0),
+            _record('2026-12-07T10:00:03', 20.0),
+            _record('2026-12-07T10:00:06', 30.0),
+        ])
 
-        monitor.add_records([record])
-        monitor.add_records([record])
+        hours = self.stored_hours(monitor)
+        self.assertEqual(list(hours), ['2026-12-07T10'])
+        self.assertEqual(hours['2026-12-07T10']['samples'], 3)
+        self.assertAlmostEqual(hours['2026-12-07T10']['power_sum'], 60.0, places=6)
+        self.assertEqual(monitor.store.load_samples(), [])
+        self.assertEqual(monitor.store.status()['raw_samples'], 0)
 
-        self.assertEqual(len(self.stored()), 1)
+    def test_max_records_limita_as_horas_e_nao_os_relatorios(self):
+        monitor = self.monitor(max_records=2)
+        monitor.add_records([
+            _record('2026-12-07T10:00:00', 1.0),
+            _record('2026-12-07T11:00:00', 2.0),
+            _record('2026-12-07T12:00:00', 3.0),
+        ])
 
-    def test_max_records_limita_o_banco_mesmo_com_dois_processos(self):
-        interface = self.monitor()
-        servico = self.monitor()
-        for monitor in (interface, servico):
-            monitor.config['max_records'] = 2
+        self.assertEqual(sorted(self.stored_hours(monitor)),
+                         ['2026-12-07T11', '2026-12-07T12'])
+        self.assertEqual(monitor.get_daily_summary()[0]['samples'], 3)
+        self.assertEqual(monitor.get_statistics()['total_samples'], 3)
+        self.assertEqual(monitor.store.status()['samples'], 3)
+        self.assertEqual(monitor.store.load_samples(), [])
 
-        interface.add_records([_record('2026-12-07T10:00:00', 1.0),
-                               _record('2026-12-07T10:00:03', 2.0)])
-        servico.add_records([_record('2026-12-07T10:00:06', 3.0)])
+    def test_migra_banco_antigo_com_amostras_cruas_e_apaga_as_linhas(self):
+        monitor = self.monitor()
+        monitor.store.save(records=[
+            _record('2026-12-07T10:00:00', 100.0),
+            _record('2026-12-07T10:00:10', 200.0),
+        ])
+        self.assertEqual(monitor.store.count_samples(), 2)
 
-        stamps = [record['timestamp'] for record in self.stored()]
-        self.assertEqual(stamps, ['2026-12-07T10:00:03', '2026-12-07T10:00:06'])
+        reaberto = self.monitor()
+        reaberto._load_history()
 
-    def test_migra_o_json_antigo_e_preserva_o_arquivo(self):
+        self.assertEqual(reaberto.store.load_samples(), [])
+        self.assertEqual(reaberto.store.status()['raw_samples'], 0)
+        self.assertEqual(len(reaberto.get_history()), 1)
+        self.assertEqual(reaberto.get_history()[0]['samples'], 2)
+        self.assertEqual(reaberto.get_daily_summary()[0]['samples'], 2)
+        self.assertEqual(reaberto.get_monthly_summary()[0]['samples'], 2)
+        self.assertEqual(reaberto.get_statistics()['total_samples'], 2)
+
+    def test_migra_o_json_antigo_agregando_e_preserva_o_arquivo(self):
         legacy = os.path.join(self.directory.name, 'consumption_history.json')
         payload = {
             'version': 3,
@@ -106,34 +140,11 @@ class HistoryStoreTests(unittest.TestCase):
 
         self.assertTrue(os.path.exists(legacy), 'o JSON antigo não deve ser apagado')
         self.assertEqual(len(monitor.get_history()), 1)
+        self.assertEqual(monitor.store.load_samples(), [])
         self.assertAlmostEqual(monitor.get_statistics()['total_energy_kwh'], 2.5, places=6)
         self.assertAlmostEqual(monitor.get_monthly_summary()[0]['energy_kwh'], 2.5, places=6)
         # O dia não existia no arquivo antigo: é reconstruído da amostra.
         self.assertEqual(monitor.get_daily_summary()[0]['date'], '2026-11-30')
-
-    def test_migracao_completa_o_mes_das_amostras_retidas(self):
-        legacy = os.path.join(self.directory.name, 'consumption_history.json')
-        payload = {
-            'version': 3,
-            'energy_kwh': 1.0,
-            'monthly': {'2026-11': {'month': '2026-11', 'energy_kwh': 1.0, 'samples': 5,
-                                    'power_sum': 500.0, 'max_power_watts': 120.0,
-                                    'min_power_watts': 90.0, 'temp_sum': 250.0,
-                                    'temp_count': 5, 'seconds': 600.0}},
-            'records': [_record('2026-12-01T10:00:00', 100.0)],
-        }
-        with open(legacy, 'w', encoding='utf-8') as handle:
-            json.dump(payload, handle)
-
-        monitor = self.monitor()
-        monitor._load_history()
-
-        months = {item['month']: item for item in monitor.get_monthly_summary()}
-        # Novembro vem do arquivo (não é reescrito pelas amostras retidas)...
-        self.assertAlmostEqual(months['2026-11']['energy_kwh'], 1.0, places=6)
-        self.assertEqual(months['2026-11']['samples'], 5)
-        # ...e dezembro, que só existe nas amostras, ganha o seu total.
-        self.assertEqual(months['2026-12']['samples'], 1)
 
     def test_storage_file_json_aponta_para_o_banco_e_para_o_legado(self):
         monitor = PowerMonitor({'storage_file': os.path.join(self.directory.name, 'h.json')})
@@ -179,7 +190,7 @@ class RetentionTests(unittest.TestCase):
         return PowerMonitor({'storage_file': self.path, 'max_records': 100,
                              'persist_every': 1, 'retention_days': retention_days})
 
-    def test_retencao_apaga_amostras_mas_preserva_os_totais(self):
+    def test_retencao_apaga_horas_mas_preserva_dia_e_mes(self):
         monitor = self.monitor()      # retenção automática desligada neste teste
         agora = datetime.now()
         velho = (agora - timedelta(days=90)).isoformat(timespec='seconds')
@@ -190,10 +201,9 @@ class RetentionTests(unittest.TestCase):
 
         removed = monitor.prune(30, vacuum=False)
 
-        self.assertEqual(removed['samples'], 1)
-        stamps = [record['timestamp'] for record in monitor.store.load_samples()]
-        self.assertEqual(stamps, [recente])
-        # Os relatórios continuam completos: vêm dos buckets, não das amostras.
+        self.assertEqual(removed['hours'], 1)
+        self.assertEqual(len(monitor.get_history()), 1)
+        # Os relatórios continuam completos: vêm dos baldes de dia/mês.
         months_after = {item['month']: item['energy_kwh']
                         for item in monitor.get_monthly_summary()}
         self.assertEqual(months_before, months_after)
@@ -203,15 +213,17 @@ class RetentionTests(unittest.TestCase):
         monitor = self.monitor(retention_days=0)
         monitor.add_records([_record('2020-01-01T00:00:00', 10.0)])
 
-        self.assertEqual(monitor.prune(), {'samples': 0, 'alerts': 0, 'vacuumed': False})
-        self.assertEqual(len(monitor.store.load_samples()), 1)
+        self.assertEqual(monitor.prune(),
+                         {'hours': 0, 'alerts': 0, 'vacuumed': False})
+        self.assertEqual(len(monitor.get_history()), 1)
 
     def test_retencao_roda_sozinha_no_maximo_uma_vez_por_dia(self):
         monitor = self.monitor(retention_days=30)
         antigo = (datetime.now() - timedelta(days=90)).isoformat(timespec='seconds')
         monitor.add_records([_record(antigo, 50.0)])     # salva e aplica a retenção
 
-        self.assertEqual(monitor.store.load_samples(), [])
+        self.assertEqual(monitor.get_history(), [])
+        self.assertEqual(monitor.store.count_samples(), 0)
         self.assertTrue(monitor.store.get_meta('last_prune'))
 
     def test_prune_devolve_espaco_ao_sistema(self):
@@ -223,6 +235,7 @@ class RetentionTests(unittest.TestCase):
 
         self.assertTrue(removed['vacuumed'])
         self.assertEqual(monitor.store.count_samples(), 0)
+        self.assertEqual(monitor.store.load_buckets('hour'), {})
 
 
 if __name__ == '__main__':
